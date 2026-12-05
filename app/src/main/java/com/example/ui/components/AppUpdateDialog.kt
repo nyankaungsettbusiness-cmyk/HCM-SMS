@@ -24,6 +24,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.util.AppUpdateInfo
 import com.example.data.util.AppUpdateManager
 import com.example.data.util.DownloadProgressState
@@ -40,6 +43,16 @@ fun AppUpdateDialog(
     val isInstalling = downloadState is DownloadProgressState.Installing
     var hasUnknownSources by remember {
         mutableStateOf(AppUpdateManager.hasUnknownSourcesPermission(context))
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasUnknownSources = AppUpdateManager.hasUnknownSourcesPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     // Dismiss cleanup handler
@@ -355,7 +368,12 @@ fun AppUpdateDialog(
                     OutlinedButton(
                         onClick = {
                             val fileName = "HCM_SMS_v${updateInfo.latestVersionName.replace(' ', '_')}.apk"
-                            AppUpdateManager.installDownloadedApk(context, fileName, AppUpdateManager.activeDownloadId)
+                            AppUpdateManager.installDownloadedApk(
+                                context = context,
+                                fileName = fileName,
+                                downloadId = AppUpdateManager.activeDownloadId,
+                                expectedSizeBytes = updateInfo.expectedSizeBytes
+                            )
                         },
                         shape = RoundedCornerShape(8.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -406,7 +424,12 @@ fun AppUpdateDialog(
                     Button(
                         onClick = {
                             val fileName = "HCM_SMS_v${updateInfo.latestVersionName.replace(' ', '_')}.apk"
-                            AppUpdateManager.installDownloadedApk(context, fileName, AppUpdateManager.activeDownloadId)
+                            AppUpdateManager.installDownloadedApk(
+                                context = context,
+                                fileName = fileName,
+                                downloadId = AppUpdateManager.activeDownloadId,
+                                expectedSizeBytes = updateInfo.expectedSizeBytes
+                            )
                         },
                         shape = RoundedCornerShape(8.dp)
                     ) {
@@ -422,7 +445,9 @@ fun AppUpdateDialog(
                             AppUpdateManager.startDownloadAndInstall(
                                 context = context,
                                 apkUrl = updateInfo.apkDownloadUrl,
-                                versionName = updateInfo.latestVersionName
+                                versionName = updateInfo.latestVersionName,
+                                expectedSizeBytes = updateInfo.expectedSizeBytes,
+                                forceFreshDownload = true
                             )
                         },
                         shape = RoundedCornerShape(8.dp)
@@ -439,7 +464,9 @@ fun AppUpdateDialog(
                             AppUpdateManager.startDownloadAndInstall(
                                 context = context,
                                 apkUrl = updateInfo.apkDownloadUrl,
-                                versionName = updateInfo.latestVersionName
+                                versionName = updateInfo.latestVersionName,
+                                expectedSizeBytes = updateInfo.expectedSizeBytes,
+                                forceFreshDownload = false
                             )
                         },
                         shape = RoundedCornerShape(8.dp)

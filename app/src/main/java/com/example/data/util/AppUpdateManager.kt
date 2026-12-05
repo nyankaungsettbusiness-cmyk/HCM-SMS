@@ -5,9 +5,12 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.example.BuildConfig
@@ -15,12 +18,17 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 sealed class DownloadProgressState {
     object Idle : DownloadProgressState()
@@ -43,7 +51,8 @@ data class AppUpdateInfo(
     val currentVersionName: String,
     val releaseNotes: String,
     val apkDownloadUrl: String,
-    val publishedAt: String
+    val publishedAt: String,
+    val expectedSizeBytes: Long = 0L
 )
 
 object AppUpdateManager {
@@ -61,6 +70,9 @@ object AppUpdateManager {
 
     private val coroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var progressPollingJob: Job? = null
+    private var directDownloadJob: Job? = null
+    private val installLock = Any()
+    private val launchedInstallDownloadId = AtomicLong(-1L)
     private val _downloadProgress = MutableStateFlow<DownloadProgressState>(DownloadProgressState.Idle)
     val downloadProgress: StateFlow<DownloadProgressState> = _downloadProgress.asStateFlow()
 
@@ -68,10 +80,14 @@ object AppUpdateManager {
         private set
     var activeDownloadedFileName: String? = null
         private set
+    var activeExpectedSizeBytes: Long = 0L
+        private set
 
     fun resetDownloadState() {
         progressPollingJob?.cancel()
         progressPollingJob = null
+        directDownloadJob?.cancel()
+        directDownloadJob = null
         _downloadProgress.value = DownloadProgressState.Idle
     }
 
@@ -125,8 +141,8 @@ object AppUpdateManager {
                     requestMethod = "GET"
                     setRequestProperty("Accept", "application/vnd.github.v3+json")
                     setRequestProperty("User-Agent", "HCM-SMS-Android")
-                    connectTimeout = 3500 // Quick timeout to prevent UI freezes / log spam
-                    readTimeout = 3500
+                    connectTimeout = 8000 // Allow slower mobile networks to connect reliably
+                    readTimeout = 8000
                     instanceFollowRedirects = true
                 }
 
@@ -150,12 +166,14 @@ object AppUpdateManager {
 
                     // Look for .apk asset
                     var apkUrl = ""
+                    var apkSize = 0L
                     val assets: JSONArray = json.optJSONArray("assets") ?: JSONArray()
                     for (i in 0 until assets.length()) {
                         val asset = assets.getJSONObject(i)
                         val name = asset.optString("name", "")
                         if (name.endsWith(".apk", ignoreCase = true)) {
                             apkUrl = asset.optString("browser_download_url", "")
+                            apkSize = asset.optLong("size", 0L)
                             break
                         }
                     }
@@ -174,7 +192,8 @@ object AppUpdateManager {
                             currentVersionName = currentVersion,
                             releaseNotes = releaseNotes,
                             apkDownloadUrl = apkUrl,
-                            publishedAt = publishedAt
+                            publishedAt = publishedAt,
+                            expectedSizeBytes = apkSize
                         )
                     } else {
                         // Found valid latest release for this repo and already up to date, no need to check further candidates
@@ -201,32 +220,76 @@ object AppUpdateManager {
     }
 
     /**
-     * Downloads APK using Android's built-in DownloadManager and prompts installation.
-     * If already downloaded, prompts installation directly.
+     * Validates that an APK file is complete (matches expected byte size when known)
+     * and parses cleanly as a valid Android package archive for this app.
      */
-    fun startDownloadAndInstall(context: Context, apkUrl: String, versionName: String) {
+    fun isValidApkFile(context: Context, file: File?, expectedSizeBytes: Long = 0L): Boolean {
+        if (file == null || !file.exists() || !file.isFile) return false
+        val len = file.length()
+        if (len < 5L * 1024L * 1024L) return false
+        if (expectedSizeBytes > 0L && len != expectedSizeBytes) {
+            Log.w(TAG, "APK size mismatch: actual=$len, expected=$expectedSizeBytes")
+            return false
+        }
+        return try {
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageArchiveInfo(
+                    file.absolutePath,
+                    PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+            }
+            pkgInfo != null && pkgInfo.packageName == context.packageName
+        } catch (e: Exception) {
+            Log.w(TAG, "APK archive parse validation failed: ${e.message}")
+            false
+        }
+    }
+
+    private fun clearBrokenOrStaleApks(context: Context, targetFile: File?) {
+        try {
+            targetFile?.takeIf { it.exists() }?.delete()
+        } catch (_: Exception) {}
+        try {
+            File(context.cacheDir, "update_installer.apk").takeIf { it.exists() }?.delete()
+        } catch (_: Exception) {}
+        try {
+            val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            downloadsDir?.listFiles { f ->
+                f.isFile && f.name.startsWith("HCM_SMS_") && f.name.endsWith(".apk", ignoreCase = true)
+            }?.forEach { stale ->
+                try { stale.delete() } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Downloads APK using Android's built-in DownloadManager (with verified OkHttp fallback)
+     * and launches PackageInstaller only after integrity verification succeeds.
+     */
+    fun startDownloadAndInstall(
+        context: Context,
+        apkUrl: String,
+        versionName: String,
+        expectedSizeBytes: Long = 0L,
+        forceFreshDownload: Boolean = false
+    ) {
+        val appContext = context.applicationContext
         try {
             if (apkUrl.isBlank()) return
 
-            // Proactively verify / prompt Unknown App Sources permission (Android 8.0+)
-            if (!hasUnknownSourcesPermission(context)) {
-                requestUnknownSourcesPermission(context)
-                try {
-                    android.widget.Toast.makeText(
-                        context,
-                        "ကျေးဇူးပြု၍ HCM-SMS အတွက် 'Allow from this source' (ပြင်ပ App သွင်းခွင့်) ခွင့်ပြုပေးပါ",
-                        android.widget.Toast.LENGTH_LONG
-                    ).show()
-                } catch (_: Exception) {}
-            }
+            activeExpectedSizeBytes = expectedSizeBytes
+            launchedInstallDownloadId.set(-1L)
 
             val fileName = "HCM_SMS_v${versionName.replace(' ', '_')}.apk"
             activeDownloadedFileName = fileName
-            val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            val downloadsDir = appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             val targetFile = if (downloadsDir != null) File(downloadsDir, fileName) else null
-            if (targetFile != null && targetFile.exists() && targetFile.length() > 1024 * 1024) {
-                // If the APK was already downloaded, report complete and install directly
-                val fileSizeMb = String.format(Locale.US, "%.1f MB", targetFile.length() / (1024.0 * 1024.0))
+
+            if (!forceFreshDownload && isValidApkFile(appContext, targetFile, expectedSizeBytes)) {
+                val fileSizeMb = String.format(Locale.US, "%.1f MB", targetFile!!.length() / (1024.0 * 1024.0))
                 _downloadProgress.value = DownloadProgressState.Downloading(
                     progress = 1f,
                     percentage = 100,
@@ -234,30 +297,45 @@ object AppUpdateManager {
                     totalBytes = targetFile.length(),
                     downloadedMb = fileSizeMb,
                     totalMb = fileSizeMb,
-                    statusText = "APK ready in cache. Launching installer..."
+                    statusText = "Verified APK ready. Launching installer..."
                 )
                 _downloadProgress.value = DownloadProgressState.Installing(fileName)
-                installDownloadedApk(context, fileName)
+                installDownloadedApk(context, fileName, null, expectedSizeBytes)
                 return
+            }
+
+            // Delete any partial, corrupt, or stale APKs before downloading so DownloadManager never writes -1/-2 duplicates or installs old partial files
+            clearBrokenOrStaleApks(appContext, targetFile)
+
+            // Proactively verify / prompt Unknown App Sources permission (Android 8.0+)
+            if (!hasUnknownSourcesPermission(appContext)) {
+                requestUnknownSourcesPermission(appContext)
+                try {
+                    android.widget.Toast.makeText(
+                        appContext,
+                        "ကျေးဇူးပြု၍ HCM-SMS အတွက် 'Allow from this source' (ပြင်ပ App သွင်းခွင့်) ခွင့်ပြုပေးပါ",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                } catch (_: Exception) {}
             }
 
             _downloadProgress.value = DownloadProgressState.Downloading(
                 progress = -1f,
                 percentage = -1,
                 downloadedBytes = 0,
-                totalBytes = 0,
+                totalBytes = expectedSizeBytes,
                 downloadedMb = "0.0 MB",
-                totalMb = "-- MB",
+                totalMb = if (expectedSizeBytes > 0L) String.format(Locale.US, "%.1f MB", expectedSizeBytes / (1024.0 * 1024.0)) else "-- MB",
                 statusText = "Connecting to update server..."
             )
 
             val uri = Uri.parse(apkUrl)
-            val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            val downloadManager = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
             val request = DownloadManager.Request(uri).apply {
                 setTitle("HCM-SMS Update $versionName")
                 setDescription("Downloading latest application APK...")
                 setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, fileName)
+                setDestinationInExternalFilesDir(appContext, Environment.DIRECTORY_DOWNLOADS, fileName)
                 setAllowedOverMetered(true)
                 setAllowedOverRoaming(true)
             }
@@ -265,10 +343,40 @@ object AppUpdateManager {
             val downloadId = downloadManager.enqueue(request)
             activeDownloadId = downloadId
 
+            // Register receiver to trigger single-guarded install on completion
+            val onComplete = object : BroadcastReceiver() {
+                override fun onReceive(ctxt: Context, intent: Intent) {
+                    val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1)
+                    if (id == downloadId) {
+                        try {
+                            appContext.unregisterReceiver(this)
+                        } catch (_: Exception) {}
+                        if (launchedInstallDownloadId.compareAndSet(-1L, downloadId)) {
+                            _downloadProgress.value = DownloadProgressState.Installing(fileName)
+                            installDownloadedApk(context, fileName, downloadId, expectedSizeBytes)
+                        }
+                    }
+                }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.registerReceiver(
+                    onComplete,
+                    IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
+                    Context.RECEIVER_EXPORTED
+                )
+            } else {
+                appContext.registerReceiver(
+                    onComplete,
+                    IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+                )
+            }
+
             // Start polling progress every 250ms
             progressPollingJob?.cancel()
             progressPollingJob = coroutineScope.launch {
                 var isDone = false
+                var pendingStartMs = System.currentTimeMillis()
                 while (!isDone && isActive) {
                     delay(250)
                     try {
@@ -282,45 +390,47 @@ object AppUpdateManager {
 
                                 when (status) {
                                     DownloadManager.STATUS_RUNNING -> {
-                                        val pct = if (totalBytes > 0) {
-                                            ((bytesSoFar.toDouble() / totalBytes.toDouble()) * 100).toInt().coerceIn(0, 100)
-                                        } else {
-                                            -1
-                                        }
-                                        val fraction = if (totalBytes > 0) {
-                                            (bytesSoFar.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
-                                        } else {
-                                            -1f
-                                        }
+                                        pendingStartMs = System.currentTimeMillis()
+                                        val denom = if (totalBytes > 0) totalBytes else expectedSizeBytes
+                                        val pct = if (denom > 0) {
+                                            ((bytesSoFar.toDouble() / denom.toDouble()) * 100).toInt().coerceIn(0, 100)
+                                        } else -1
+                                        val fraction = if (denom > 0) {
+                                            (bytesSoFar.toFloat() / denom.toFloat()).coerceIn(0f, 1f)
+                                        } else -1f
                                         val dlMb = String.format(Locale.US, "%.1f MB", bytesSoFar / (1024.0 * 1024.0))
-                                        val totMb = if (totalBytes > 0) {
-                                            String.format(Locale.US, "%.1f MB", totalBytes / (1024.0 * 1024.0))
-                                        } else {
-                                            "-- MB"
-                                        }
+                                        val totMb = if (denom > 0) String.format(Locale.US, "%.1f MB", denom / (1024.0 * 1024.0)) else "-- MB"
                                         _downloadProgress.value = DownloadProgressState.Downloading(
                                             progress = fraction,
                                             percentage = pct,
                                             downloadedBytes = bytesSoFar,
-                                            totalBytes = totalBytes,
+                                            totalBytes = denom,
                                             downloadedMb = dlMb,
                                             totalMb = totMb,
                                             statusText = if (pct >= 0) "Downloading... $pct%" else "Downloading... ($dlMb)"
                                         )
                                     }
                                     DownloadManager.STATUS_PENDING -> {
-                                        _downloadProgress.value = DownloadProgressState.Downloading(
-                                            progress = -1f,
-                                            percentage = -1,
-                                            downloadedBytes = 0,
-                                            totalBytes = totalBytes,
-                                            downloadedMb = "0.0 MB",
-                                            totalMb = if (totalBytes > 0) String.format(Locale.US, "%.1f MB", totalBytes / (1024.0 * 1024.0)) else "--",
-                                            statusText = "Waiting for network connection..."
-                                        )
+                                        if (System.currentTimeMillis() - pendingStartMs > 12_000L) {
+                                            isDone = true
+                                            try { appContext.unregisterReceiver(onComplete) } catch (_: Exception) {}
+                                            try { downloadManager.remove(downloadId) } catch (_: Exception) {}
+                                            startDirectHttpDownload(context, apkUrl, fileName, expectedSizeBytes)
+                                        } else {
+                                            _downloadProgress.value = DownloadProgressState.Downloading(
+                                                progress = -1f,
+                                                percentage = -1,
+                                                downloadedBytes = 0,
+                                                totalBytes = expectedSizeBytes,
+                                                downloadedMb = "0.0 MB",
+                                                totalMb = if (expectedSizeBytes > 0L) String.format(Locale.US, "%.1f MB", expectedSizeBytes / (1024.0 * 1024.0)) else "--",
+                                                statusText = "Waiting for network connection..."
+                                            )
+                                        }
                                     }
                                     DownloadManager.STATUS_SUCCESSFUL -> {
                                         isDone = true
+                                        try { appContext.unregisterReceiver(onComplete) } catch (_: Exception) {}
                                         val finalSize = if (totalBytes > 0) totalBytes else bytesSoFar
                                         val finalMb = String.format(Locale.US, "%.1f MB", finalSize / (1024.0 * 1024.0))
                                         _downloadProgress.value = DownloadProgressState.Downloading(
@@ -330,29 +440,38 @@ object AppUpdateManager {
                                             totalBytes = finalSize,
                                             downloadedMb = finalMb,
                                             totalMb = finalMb,
-                                            statusText = "Download complete (100%). Launching installer..."
+                                            statusText = "Verifying APK (100%)..."
                                         )
-                                        _downloadProgress.value = DownloadProgressState.Installing(fileName)
-                                        delay(500)
-                                        installDownloadedApk(context, fileName, downloadId)
+                                        delay(300)
+                                        if (launchedInstallDownloadId.compareAndSet(-1L, downloadId)) {
+                                            _downloadProgress.value = DownloadProgressState.Installing(fileName)
+                                            installDownloadedApk(context, fileName, downloadId, expectedSizeBytes)
+                                        }
                                     }
                                     DownloadManager.STATUS_PAUSED -> {
-                                        _downloadProgress.value = DownloadProgressState.Downloading(
-                                            progress = if (totalBytes > 0) (bytesSoFar.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else -1f,
-                                            percentage = if (totalBytes > 0) ((bytesSoFar.toDouble() / totalBytes.toDouble()) * 100).toInt() else -1,
-                                            downloadedBytes = bytesSoFar,
-                                            totalBytes = totalBytes,
-                                            downloadedMb = String.format(Locale.US, "%.1f MB", bytesSoFar / (1024.0 * 1024.0)),
-                                            totalMb = if (totalBytes > 0) String.format(Locale.US, "%.1f MB", totalBytes / (1024.0 * 1024.0)) else "--",
-                                            statusText = "Download paused (waiting for WiFi/network)..."
-                                        )
+                                        if (System.currentTimeMillis() - pendingStartMs > 12_000L) {
+                                            isDone = true
+                                            try { appContext.unregisterReceiver(onComplete) } catch (_: Exception) {}
+                                            try { downloadManager.remove(downloadId) } catch (_: Exception) {}
+                                            startDirectHttpDownload(context, apkUrl, fileName, expectedSizeBytes)
+                                        } else {
+                                            val denom = if (totalBytes > 0) totalBytes else expectedSizeBytes
+                                            _downloadProgress.value = DownloadProgressState.Downloading(
+                                                progress = if (denom > 0) (bytesSoFar.toFloat() / denom.toFloat()).coerceIn(0f, 1f) else -1f,
+                                                percentage = if (denom > 0) ((bytesSoFar.toDouble() / denom.toDouble()) * 100).toInt() else -1,
+                                                downloadedBytes = bytesSoFar,
+                                                totalBytes = denom,
+                                                downloadedMb = String.format(Locale.US, "%.1f MB", bytesSoFar / (1024.0 * 1024.0)),
+                                                totalMb = if (denom > 0) String.format(Locale.US, "%.1f MB", denom / (1024.0 * 1024.0)) else "--",
+                                                statusText = "Download paused (switching to direct download soon)..."
+                                            )
+                                        }
                                     }
                                     DownloadManager.STATUS_FAILED -> {
                                         isDone = true
-                                        val reason = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
-                                        _downloadProgress.value = DownloadProgressState.Error(
-                                            "Download interrupted (code $reason). You can retry or open in browser."
-                                        )
+                                        try { appContext.unregisterReceiver(onComplete) } catch (_: Exception) {}
+                                        try { downloadManager.remove(downloadId) } catch (_: Exception) {}
+                                        startDirectHttpDownload(context, apkUrl, fileName, expectedSizeBytes)
                                     }
                                 }
                             }
@@ -363,41 +482,111 @@ object AppUpdateManager {
                     }
                 }
             }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to enqueue DownloadManager, falling back to direct HTTP download", e)
+            val fileName = "HCM_SMS_v${versionName.replace(' ', '_')}.apk"
+            startDirectHttpDownload(context, apkUrl, fileName, expectedSizeBytes)
+        }
+    }
 
-            // Register receiver to prompt install when finished
-            val onComplete = object : BroadcastReceiver() {
-                override fun onReceive(ctxt: Context, intent: Intent) {
-                    val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1)
-                    if (id == downloadId) {
-                        try {
-                            ctxt.unregisterReceiver(this)
-                        } catch (_: Exception) {}
+    private fun startDirectHttpDownload(
+        context: Context,
+        apkUrl: String,
+        fileName: String,
+        expectedSizeBytes: Long
+    ) {
+        val appContext = context.applicationContext
+        directDownloadJob?.cancel()
+        directDownloadJob = coroutineScope.launch {
+            val cacheApk = File(appContext.cacheDir, "update_installer.apk")
+            try {
+                cacheApk.takeIf { it.exists() }?.delete()
+                _downloadProgress.value = DownloadProgressState.Downloading(
+                    progress = -1f,
+                    percentage = -1,
+                    downloadedBytes = 0L,
+                    totalBytes = expectedSizeBytes,
+                    downloadedMb = "0.0 MB",
+                    totalMb = if (expectedSizeBytes > 0L) String.format(Locale.US, "%.1f MB", expectedSizeBytes / (1024.0 * 1024.0)) else "-- MB",
+                    statusText = "Direct downloading update..."
+                )
 
-                        _downloadProgress.value = DownloadProgressState.Installing(fileName)
-                        installDownloadedApk(ctxt, fileName, downloadId)
+                val client = OkHttpClient.Builder()
+                    .followRedirects(true)
+                    .followSslRedirects(true)
+                    .connectTimeout(20, TimeUnit.SECONDS)
+                    .readTimeout(60, TimeUnit.SECONDS)
+                    .build()
+
+                val req = Request.Builder()
+                    .url(apkUrl)
+                    .header("User-Agent", "HCM-SMS-Android")
+                    .build()
+
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        _downloadProgress.value = DownloadProgressState.Error(
+                            "Download failed (HTTP ${resp.code}). Please tap Retry Download or Open in Browser."
+                        )
+                        return@launch
+                    }
+                    val body = resp.body ?: run {
+                        _downloadProgress.value = DownloadProgressState.Error("Empty response from server.")
+                        return@launch
+                    }
+                    val totalBytes = if (body.contentLength() > 0L) body.contentLength() else expectedSizeBytes
+                    val totMb = if (totalBytes > 0L) String.format(Locale.US, "%.1f MB", totalBytes / (1024.0 * 1024.0)) else "-- MB"
+
+                    body.byteStream().use { input ->
+                        FileOutputStream(cacheApk).use { output ->
+                            val buffer = ByteArray(16 * 1024)
+                            var bytesRead: Int
+                            var downloaded = 0L
+                            var lastEmitMs = 0L
+                            while (input.read(buffer).also { bytesRead = it } != -1) {
+                                if (!isActive) return@launch
+                                output.write(buffer, 0, bytesRead)
+                                downloaded += bytesRead
+                                val now = System.currentTimeMillis()
+                                if (now - lastEmitMs > 200L) {
+                                    lastEmitMs = now
+                                    val pct = if (totalBytes > 0L) ((downloaded.toDouble() / totalBytes.toDouble()) * 100).toInt().coerceIn(0, 100) else -1
+                                    val frac = if (totalBytes > 0L) (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else -1f
+                                    val dlMb = String.format(Locale.US, "%.1f MB", downloaded / (1024.0 * 1024.0))
+                                    _downloadProgress.value = DownloadProgressState.Downloading(
+                                        progress = frac,
+                                        percentage = pct,
+                                        downloadedBytes = downloaded,
+                                        totalBytes = totalBytes,
+                                        downloadedMb = dlMb,
+                                        totalMb = totMb,
+                                        statusText = if (pct >= 0) "Direct download... $pct%" else "Direct download... ($dlMb)"
+                                    )
+                                }
+                            }
+                            output.flush()
+                        }
                     }
                 }
-            }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.registerReceiver(
-                    onComplete,
-                    IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
-                    Context.RECEIVER_NOT_EXPORTED
-                )
-            } else {
-                context.registerReceiver(
-                    onComplete,
-                    IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+                if (isValidApkFile(appContext, cacheApk, expectedSizeBytes)) {
+                    _downloadProgress.value = DownloadProgressState.Installing(fileName)
+                    launchInstallerIntent(context, cacheApk)
+                } else {
+                    cacheApk.takeIf { it.exists() }?.delete()
+                    _downloadProgress.value = DownloadProgressState.Error(
+                        "Downloaded APK file failed integrity check. Please tap Retry Download or Open in Browser."
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.e(TAG, "Direct HTTP download failed: ${e.message}", e)
+                cacheApk.takeIf { it.exists() }?.delete()
+                _downloadProgress.value = DownloadProgressState.Error(
+                    "Download failed (${e.message ?: "Network error"}). Please tap Retry Download or Open in Browser."
                 )
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to enqueue download", e)
-            _downloadProgress.value = DownloadProgressState.Error(
-                "Failed to start download: ${e.message ?: "Unknown error"}. Opening browser fallback..."
-            )
-            // Fallback: Open browser directly
-            openApkInBrowser(context, apkUrl)
         }
     }
 
@@ -412,182 +601,203 @@ object AppUpdateManager {
         }
     }
 
-    fun installDownloadedApk(context: Context, fileName: String? = null, downloadId: Long? = null) {
-        try {
-            // 1. Verify and request Unknown App Sources permission if needed
-            if (!hasUnknownSourcesPermission(context)) {
-                try {
-                    android.widget.Toast.makeText(
-                        context,
-                        "Installer ဖွင့်ရန် 'Allow from this source' (ပြင်ပ App သွင်းခွင့်) ခွင့်ပြုပေးပါ",
-                        android.widget.Toast.LENGTH_LONG
-                    ).show()
-                } catch (_: Exception) {}
-                requestUnknownSourcesPermission(context)
-                return
-            }
+    fun installDownloadedApk(
+        context: Context,
+        fileName: String? = null,
+        downloadId: Long? = null,
+        expectedSizeBytes: Long = activeExpectedSizeBytes
+    ) {
+        val appContext = context.applicationContext
+        synchronized(installLock) {
+            try {
+                // 1. Verify and request Unknown App Sources permission if needed
+                if (!hasUnknownSourcesPermission(appContext)) {
+                    Handler(Looper.getMainLooper()).post {
+                        try {
+                            android.widget.Toast.makeText(
+                                appContext,
+                                "Installer ဖွင့်ရန် 'Allow from this source' (ပြင်ပ App သွင်းခွင့်) ခွင့်ပြုပေးပါ",
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        } catch (_: Exception) {}
+                        requestUnknownSourcesPermission(appContext)
+                    }
+                    return
+                }
 
-            val effectiveDownloadId = downloadId ?: activeDownloadId
-            val downloadManager = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-            val downloadsDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-            var targetFile: File? = null
+                val effectiveDownloadId = downloadId ?: activeDownloadId
+                val downloadManager = appContext.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                val downloadsDir = appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                var targetFile: File? = null
 
-            // 2a. Query DownloadManager cursor for the exact downloaded local file
-            if (effectiveDownloadId != null && effectiveDownloadId > 0 && downloadManager != null) {
-                try {
-                    val query = DownloadManager.Query().setFilterById(effectiveDownloadId)
-                    downloadManager.query(query)?.use { c ->
-                        if (c.moveToFirst()) {
-                            val localUriIdx = c.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
-                            if (localUriIdx >= 0) {
-                                val localUriStr = c.getString(localUriIdx)
-                                if (!localUriStr.isNullOrBlank()) {
-                                    val parsed = Uri.parse(localUriStr)
-                                    val f = if (parsed.scheme == "file") File(parsed.path ?: "") else null
-                                    if (f != null && f.exists() && f.length() > 1024 * 50) {
-                                        targetFile = f
+                // 2a. Query DownloadManager cursor for the exact downloaded local file
+                if (effectiveDownloadId != null && effectiveDownloadId > 0 && downloadManager != null) {
+                    try {
+                        val query = DownloadManager.Query().setFilterById(effectiveDownloadId)
+                        downloadManager.query(query)?.use { c ->
+                            if (c.moveToFirst()) {
+                                val localUriIdx = c.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
+                                if (localUriIdx >= 0) {
+                                    val localUriStr = c.getString(localUriIdx)
+                                    if (!localUriStr.isNullOrBlank()) {
+                                        val parsed = Uri.parse(localUriStr)
+                                        val f = if (parsed.scheme == "file") File(parsed.path ?: "") else null
+                                        if (f != null && f.exists() && f.length() > 1024 * 50) {
+                                            targetFile = f
+                                        }
                                     }
                                 }
                             }
                         }
+                    } catch (e: Exception) {
+                        Log.d(TAG, "Error resolving local file from DownloadManager cursor: ${e.message}")
                     }
-                } catch (e: Exception) {
-                    Log.d(TAG, "Error resolving local file from DownloadManager cursor: ${e.message}")
                 }
-            }
 
-            // 2b. If not found via cursor, check downloadsDir with specified name
-            val nameToLookFor = fileName ?: activeDownloadedFileName
-            if (targetFile == null && !nameToLookFor.isNullOrBlank() && downloadsDir != null) {
-                val candidate = File(downloadsDir, nameToLookFor)
-                if (candidate.exists() && candidate.length() > 1024 * 50) {
-                    targetFile = candidate
+                // 2b. Check downloadsDir with specified name
+                val nameToLookFor = fileName ?: activeDownloadedFileName
+                if (targetFile == null && !nameToLookFor.isNullOrBlank() && downloadsDir != null) {
+                    val candidate = File(downloadsDir, nameToLookFor)
+                    if (candidate.exists() && candidate.length() > 1024 * 50) {
+                        targetFile = candidate
+                    }
                 }
-            }
 
-            // 2c. Fallback: Check newest .apk in downloads folder
-            if (targetFile == null && downloadsDir != null) {
-                val apkFiles = downloadsDir.listFiles { f ->
-                    f.isFile && f.name.endsWith(".apk", ignoreCase = true) && f.length() > 1024 * 50
+                // 2c. Check cached installer APK (from direct HTTP download)
+                val cacheApk = File(appContext.cacheDir, "update_installer.apk")
+                if (targetFile == null && cacheApk.exists() && cacheApk.length() > 1024 * 50) {
+                    targetFile = cacheApk
                 }
-                targetFile = apkFiles?.maxByOrNull { it.lastModified() }
-            }
 
-            // 2d. Fallback: Stream directly from DownloadManager PFD into cache
-            val cacheApk = File(context.cacheDir, "update_installer.apk")
-            if (targetFile == null && effectiveDownloadId != null && effectiveDownloadId > 0 && downloadManager != null) {
-                try {
-                    downloadManager.openDownloadedFile(effectiveDownloadId)?.use { pfd ->
-                        java.io.FileInputStream(pfd.fileDescriptor).use { input ->
-                            java.io.FileOutputStream(cacheApk).use { output ->
-                                input.copyTo(output)
+                // 2d. Fallback: Stream directly from DownloadManager PFD into cache
+                if (targetFile == null && effectiveDownloadId != null && effectiveDownloadId > 0 && downloadManager != null) {
+                    try {
+                        downloadManager.openDownloadedFile(effectiveDownloadId)?.use { pfd ->
+                            java.io.FileInputStream(pfd.fileDescriptor).use { input ->
+                                FileOutputStream(cacheApk).use { output ->
+                                    input.copyTo(output)
+                                }
                             }
                         }
+                        if (cacheApk.exists() && cacheApk.length() > 1024 * 50) {
+                            targetFile = cacheApk
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Failed to stream APK from DownloadManager PFD: ${e.message}")
                     }
-                    if (cacheApk.exists() && cacheApk.length() > 1024 * 50) {
-                        targetFile = cacheApk
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to stream APK from DownloadManager PFD: ${e.message}")
                 }
-            }
 
-            // 3. Prepare pristine install file in internal cache to ensure no storage isolation or permission barriers
-            val fileToInstall: File? = if (targetFile != null && targetFile.exists()) {
-                try {
-                    if (targetFile != cacheApk) {
-                        targetFile.copyTo(cacheApk, overwrite = true)
-                        if (cacheApk.exists() && cacheApk.length() == targetFile.length()) cacheApk else targetFile
-                    } else {
-                        cacheApk
+                // 3. Copy to internal cache cleanly so PackageInstaller always has permission
+                val fileToInstall: File? = if (targetFile != null && targetFile!!.exists()) {
+                    try {
+                        if (targetFile != cacheApk) {
+                            targetFile!!.copyTo(cacheApk, overwrite = true)
+                            if (cacheApk.exists() && cacheApk.length() == targetFile!!.length()) cacheApk else targetFile
+                        } else {
+                            cacheApk
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Cache copy note: ${e.message}, using original file")
+                        targetFile
                     }
-                } catch (e: Exception) {
-                    Log.w(TAG, "Cache copy note: ${e.message}, using original file")
-                    targetFile
+                } else {
+                    null
                 }
-            } else {
-                null
-            }
 
-            // 4. Construct FileProvider URI (DO NOT use raw dmUri which causes permission denial in PackageInstaller)
-            var installUri: Uri? = null
-            if (fileToInstall != null && fileToInstall.exists()) {
-                try {
-                    installUri = FileProvider.getUriForFile(
-                        context,
-                        "${context.packageName}.fileprovider",
-                        fileToInstall
+                if (fileToInstall == null || !fileToInstall.exists()) {
+                    _downloadProgress.value = DownloadProgressState.Error(
+                        "APK ဖိုင် မတွေ့ရှိပါ။ ကျေးဇူးပြု၍ 'Retry Download' ကို နှိပ်ပါ။"
                     )
-                } catch (e: Exception) {
-                    Log.e(TAG, "FileProvider error: ${e.message}")
+                    return
                 }
-            }
 
-            // Extreme fallback if FileProvider fails
-            if (installUri == null && effectiveDownloadId != null && effectiveDownloadId > 0 && downloadManager != null) {
-                try {
-                    installUri = downloadManager.getUriForDownloadedFile(effectiveDownloadId)
-                } catch (_: Exception) {}
-            }
+                // 4. Verify APK integrity BEFORE launching Android PackageInstaller (prevents "There was a problem parsing the package")
+                if (!isValidApkFile(appContext, fileToInstall, expectedSizeBytes)) {
+                    clearBrokenOrStaleApks(appContext, targetFile)
+                    _downloadProgress.value = DownloadProgressState.Error(
+                        "APK ဖိုင် မပြည့်စုံပါ (သို့မဟုတ် ပျက်စီးနေပါသည်)။ 'Retry Download' ကို နှိပ်၍ အသစ်ပြန်ဆွဲပါ။"
+                    )
+                    return
+                }
 
-            if (installUri == null) {
-                Log.w(TAG, "No valid APK URI or file found to install")
-                try {
-                    android.widget.Toast.makeText(
-                        context,
-                        "APK ဖိုင် မတွေ့ရှိသေးပါ (သို့မဟုတ် ဒေါင်းလုဒ်မပြီးသေးပါ)။ ကျေးဇူးပြု၍ ဒေါင်းလုဒ်ပြီးဆုံးအောင် စောင့်ပါ",
-                        android.widget.Toast.LENGTH_LONG
-                    ).show()
-                } catch (_: Exception) {}
-                return
-            }
-
-            // 5. Construct Package Installer Intent
-            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(installUri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
-            }
-
-            // 6. Explicitly grant URI read permissions to all installer packages
-            val resolvedActivities = try {
-                context.packageManager.queryIntentActivities(installIntent, 0)
+                launchInstallerIntent(context, fileToInstall)
             } catch (e: Exception) {
-                emptyList()
+                Log.e(TAG, "Failed in installDownloadedApk", e)
+                _downloadProgress.value = DownloadProgressState.Error(
+                    "Installer ဖွင့်ရာတွင် အမှားရှိနေပါသည် (${e.message ?: "Error"})။ 'Open in Browser' ဖြင့် ဒေါင်းလုဒ်ဆွဲကြည့်ပါ။"
+                )
             }
+        }
+    }
 
-            for (resolveInfo in resolvedActivities) {
-                val packageName = resolveInfo.activityInfo.packageName
+    private fun launchInstallerIntent(context: Context, fileToInstall: File) {
+        val appContext = context.applicationContext
+        var installUri: Uri? = null
+        try {
+            installUri = FileProvider.getUriForFile(
+                appContext,
+                "${appContext.packageName}.fileprovider",
+                fileToInstall
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "FileProvider error: ${e.message}")
+        }
+
+        if (installUri == null) {
+            _downloadProgress.value = DownloadProgressState.Error(
+                "APK ဖိုင် URI ဖွင့်မရပါ။ 'Open in Browser' ကို အသုံးပြုပါ။"
+            )
+            return
+        }
+
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(installUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+        }
+
+        val resolvedActivities = try {
+            appContext.packageManager.queryIntentActivities(installIntent, 0)
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        for (resolveInfo in resolvedActivities) {
+            val packageName = resolveInfo.activityInfo.packageName
+            try {
+                appContext.grantUriPermission(packageName, installUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {}
+        }
+
+        listOf(
+            "com.google.android.packageinstaller",
+            "com.android.packageinstaller",
+            "com.android.shell"
+        ).forEach { pkg ->
+            try {
+                appContext.grantUriPermission(pkg, installUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {}
+        }
+
+        Handler(Looper.getMainLooper()).post {
+            try {
+                context.startActivity(installIntent)
+            } catch (e: Exception) {
                 try {
-                    context.grantUriPermission(packageName, installUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                } catch (e: Exception) {
-                    Log.w(TAG, "grantUriPermission for $packageName: ${e.message}")
+                    appContext.startActivity(installIntent)
+                } catch (e2: Exception) {
+                    Log.e(TAG, "Failed to launch package installer", e2)
+                    try {
+                        android.widget.Toast.makeText(
+                            appContext,
+                            "Installer တိုက်ရိုက်မပွင့်ပါက 'Open in Browser' မှတစ်ဆင့် ထည့်သွင်းနိုင်ပါသည်",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
+                    } catch (_: Exception) {}
                 }
             }
-
-            // Also explicitly grant to standard Android package installers
-            listOf(
-                "com.google.android.packageinstaller",
-                "com.android.packageinstaller",
-                "com.android.shell"
-            ).forEach { pkg ->
-                try {
-                    context.grantUriPermission(pkg, installUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                } catch (_: Exception) {}
-            }
-
-            context.startActivity(installIntent)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to launch package installer", e)
-            try {
-                android.widget.Toast.makeText(
-                    context,
-                    "Installer တိုက်ရိုက်မပွင့်ပါက Notification Bar သို့မဟုတ် Files app မှ ထည့်သွင်းနိုင်ပါသည်",
-                    android.widget.Toast.LENGTH_LONG
-                ).show()
-            } catch (_: Exception) {}
         }
     }
 
