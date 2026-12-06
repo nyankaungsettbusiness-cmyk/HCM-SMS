@@ -65,11 +65,16 @@ fun AttendanceManagementScreen(
     val sessionStats by attendanceViewModel.sessionStats.collectAsState()
     val statusMessage by attendanceViewModel.statusMessage.collectAsState()
     val isSaving by attendanceViewModel.isSaving.collectAsState()
+    val hasSavedRecordsForSession by attendanceViewModel.hasSavedRecordsForSession.collectAsState()
+    val dailyUnsavedEditCount by attendanceViewModel.dailyUnsavedEditCount.collectAsState()
 
     val selectedMode by attendanceViewModel.selectedMode.collectAsState()
     val selectedMonth by attendanceViewModel.selectedMonth.collectAsState()
     val monthlySchoolDays by attendanceViewModel.monthlySchoolDays.collectAsState()
     val monthlyUiList by attendanceViewModel.monthlyUiList.collectAsState()
+    val monthlyUnsavedEditCount by attendanceViewModel.monthlyUnsavedEditCount.collectAsState()
+    val monthlyResetToken by attendanceViewModel.monthlyResetToken.collectAsState()
+    val savedMonthlyStudentIds by attendanceViewModel.savedMonthlyStudentIds.collectAsState()
 
     // Screen-scoped Supabase Realtime for active live attendance collaboration
     DisposableEffect(Unit) {
@@ -81,6 +86,11 @@ fun AttendanceManagementScreen(
         onDispose {
             com.example.data.sync.SyncManager.unsubscribeScreenRealtime("attendance_screen")
         }
+    }
+
+    // On-demand fetch on screen entry so multi-device attendance stays up to date
+    LaunchedEffect(Unit) {
+        com.example.data.sync.SyncManager.triggerTableSyncAsync("attendance_records", forceImmediate = true)
     }
 
     val canEdit = attendanceViewModel.canEditAttendance(currentUser)
@@ -98,7 +108,7 @@ fun AttendanceManagementScreen(
     val academicYears = if (availableAcademicYears.isNotEmpty()) (availableAcademicYears + academicYear).filter { it.isNotBlank() }.distinct() else listOf(academicYear).filter { it.isNotBlank() }
     val sessions = listOf("Morning", "Evening")
     val grades = if (dbGrades.isNotEmpty()) dbGrades.map { it.gradeName } else SchoolPolicy.VALID_GRADES
-    val classes = listOf("All") + (if (dbClasses.isNotEmpty()) dbClasses.map { it.className }.distinct().filter { it.isNotBlank() && it != "All" } else listOf("A", "B", "C", "D"))
+    val classes = listOf("All") + (if (dbClasses.isNotEmpty()) dbClasses.map { it.className.removePrefix("Class ").removePrefix("class ").trim() }.distinct().filter { it.isNotBlank() && it != "All" } else listOf("A", "B", "C", "D"))
 
     Scaffold(
         contentWindowInsets = WindowInsets(0.dp),
@@ -175,14 +185,23 @@ fun AttendanceManagementScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            // Cancel / Edit: Return to editable state
+                            // Cancel / Edit: Return to editable state or discard unsaved edits
                             OutlinedButton(
                                 onClick = {
-                                    isLocked = false
-                                    attendanceViewModel.setSearchQuery("")
-                                    focusManager.clearFocus()
-                                    snackbarMessage = "Attendance returned to editable state."
+                                    if (isLocked) {
+                                        isLocked = false
+                                        attendanceViewModel.setSearchQuery("")
+                                        focusManager.clearFocus()
+                                        snackbarMessage = "Attendance returned to editable state."
+                                    } else {
+                                        val hadEdits = dailyUnsavedEditCount > 0
+                                        attendanceViewModel.discardDailyEdits()
+                                        attendanceViewModel.setSearchQuery("")
+                                        focusManager.clearFocus()
+                                        snackbarMessage = if (hadEdits) "Unsaved edits discarded." else "Attendance entry reset."
+                                    }
                                 },
+                                enabled = !isSaving,
                                 modifier = Modifier
                                     .weight(1f)
                                     .defaultMinSize(minHeight = 38.dp),
@@ -192,13 +211,16 @@ fun AttendanceManagementScreen(
                                 Text(if (isLocked) "Edit" else "Cancel", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
 
-                            // Save: Save entered attendance and lock from further editing
+                            // Save: Save entered attendance and lock only after DB save completes
                             Button(
                                 onClick = {
                                     focusManager.clearFocus()
-                                    attendanceViewModel.saveAttendance(currentUser?.fullName ?: "Teacher")
-                                    isLocked = true
-                                    snackbarMessage = "Attendance saved and locked from further editing."
+                                    attendanceViewModel.saveAttendance(currentUser?.fullName ?: "Teacher") { success, msg ->
+                                        if (success) {
+                                            isLocked = true
+                                        }
+                                        snackbarMessage = msg
+                                    }
                                 },
                                 enabled = !isSaving && canEdit && !isLocked,
                                 modifier = Modifier
@@ -210,16 +232,19 @@ fun AttendanceManagementScreen(
                             ) {
                                 Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Save", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text(if (isSaving) "Saving..." else "Save", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                             }
 
                             // Submit: Display/confirm submitted data
                             Button(
                                 onClick = {
                                     focusManager.clearFocus()
-                                    attendanceViewModel.saveAttendance(currentUser?.fullName ?: "Teacher")
-                                    isLocked = true
-                                    snackbarMessage = "Attendance confirmed & submitted."
+                                    attendanceViewModel.saveAttendance(currentUser?.fullName ?: "Teacher") { success, msg ->
+                                        if (success) {
+                                            isLocked = true
+                                        }
+                                        snackbarMessage = msg
+                                    }
                                 },
                                 enabled = !isSaving && canEdit,
                                 modifier = Modifier
@@ -295,8 +320,9 @@ fun AttendanceManagementScreen(
                             Button(
                                 onClick = {
                                     focusManager.clearFocus()
-                                    attendanceViewModel.saveMonthlyAttendance(currentUser?.fullName ?: "Teacher")
-                                    snackbarMessage = "Saving monthly attendance..."
+                                    attendanceViewModel.saveMonthlyAttendance(currentUser?.fullName ?: "Teacher") { _, msg ->
+                                        snackbarMessage = msg
+                                    }
                                 },
                                 enabled = !isSaving && canEdit,
                                 modifier = Modifier
@@ -308,7 +334,7 @@ fun AttendanceManagementScreen(
                             ) {
                                 Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Save Monthly", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text(if (isSaving) "Saving..." else "Save Monthly", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                             }
                         }
                     }
@@ -351,7 +377,7 @@ fun AttendanceManagementScreen(
                 }
             }
 
-            // Lock Status Banner
+            // Lock Status / Unsaved Status Banners
             if (isLocked) {
                 Surface(
                     color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
@@ -365,12 +391,46 @@ fun AttendanceManagementScreen(
                     ) {
                         Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(16.dp))
                         Text(
-                            text = "Record saved and locked. Click 'Cancel / Edit' to modify again.",
+                            text = "Record saved and locked. Click 'Edit' to modify again.",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onTertiaryContainer
                         )
                     }
+                }
+            } else if (selectedMode == AttendanceMode.DAILY && !hasSavedRecordsForSession && attendanceUiList.isNotEmpty()) {
+                Surface(
+                    color = Color(0xFFFFF8E1),
+                    border = BorderStroke(1.dp, Color(0xFFFFCC80)),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "ဤရက်/အချိန်အတွက် ကျောင်းခေါ်ချိန် မသိမ်းရသေးပါ — Save နှိပ်မှ စနစ်ထဲ ဝင်ပါမည်။" +
+                            (if (dailyUnsavedEditCount > 0) " (ပြင်ဆင်မှု $dailyUnsavedEditCount ဦး)" else ""),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFE65100),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            } else if ((selectedMode == AttendanceMode.DAILY && dailyUnsavedEditCount > 0) ||
+                (selectedMode == AttendanceMode.MONTHLY && monthlyUnsavedEditCount > 0)
+            ) {
+                val count = if (selectedMode == AttendanceMode.DAILY) dailyUnsavedEditCount else monthlyUnsavedEditCount
+                Surface(
+                    color = Color(0xFFFFF3E0),
+                    border = BorderStroke(1.dp, Color(0xFFFFB74D)),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "မသိမ်းရသေးသော ပြင်ဆင်မှု ($count ဦး) ရှိနေပါသည် — Save နှိပ်ပါ။",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFE65100),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
                 }
             }
 
@@ -844,6 +904,8 @@ fun AttendanceManagementScreen(
                                     MonthlyStudentAttendanceRow(
                                         item = item,
                                         schoolDays = monthlySchoolDays,
+                                        resetToken = monthlyResetToken,
+                                        isSavedInDb = item.studentId in savedMonthlyStudentIds,
                                         canEdit = canEdit,
                                         onUpdate = { p, a, l ->
                                             attendanceViewModel.updateMonthlyStudent(item.studentId, p, a, l)
@@ -943,6 +1005,7 @@ private fun CompactDateField(
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     Column(modifier = modifier) {
         Text(
             text = label,
@@ -960,23 +1023,45 @@ private fun CompactDateField(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(38.dp)
+                .clickable {
+                    val parts = value.split("-")
+                    val cal = java.util.Calendar.getInstance()
+                    val initYear = parts.getOrNull(0)?.toIntOrNull() ?: cal.get(java.util.Calendar.YEAR)
+                    val initMonth = (parts.getOrNull(1)?.toIntOrNull() ?: (cal.get(java.util.Calendar.MONTH) + 1)) - 1
+                    val initDay = parts.getOrNull(2)?.toIntOrNull() ?: cal.get(java.util.Calendar.DAY_OF_MONTH)
+                    android.app.DatePickerDialog(
+                        context,
+                        { _, y, m, d ->
+                            val formatted = String.format(java.util.Locale.US, "%04d-%02d-%02d", y, m + 1, d)
+                            onValueChange(formatted)
+                        },
+                        initYear,
+                        initMonth.coerceIn(0, 11),
+                        initDay.coerceIn(1, 31)
+                    ).show()
+                }
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    ),
+                Text(
+                    text = value.ifBlank { "Select" },
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    imageVector = Icons.Default.DateRange,
+                    contentDescription = "Select Date",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(14.dp)
                 )
             }
         }
@@ -1005,15 +1090,35 @@ private fun StudentAttendanceRow(
             modifier = Modifier.weight(0.9f)
         )
 
-        // Student Name
-        Text(
-            text = uiItem.student.name,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1.5f)
-        )
+        // Student Name + Saved/Edited/Sync status
+        Column(modifier = Modifier.weight(1.5f)) {
+            Text(
+                text = uiItem.student.name,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val stateLabel = when {
+                uiItem.isEdited -> "Unsaved"
+                uiItem.isSavedInDb && uiItem.isDirty -> "Pending Sync"
+                uiItem.isSavedInDb -> "Saved"
+                else -> "Default (Not Saved)"
+            }
+            Text(
+                text = stateLabel,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Medium,
+                color = when {
+                    uiItem.isEdited -> Color(0xFFE65100)
+                    uiItem.isSavedInDb && uiItem.isDirty -> Color(0xFF1565C0)
+                    uiItem.isSavedInDb -> Color(0xFF2E7D32)
+                    else -> Color.Gray
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
 
         // Attendance Status Options (Present, Absent, Late, Leave)
         Row(
@@ -1148,22 +1253,37 @@ private fun MonthlyNumberInputBox(
     )
 }
 
+private fun normalizeDecimalDigits(raw: String): String {
+    val sb = StringBuilder(raw.length)
+    for (ch in raw) {
+        val mapped = when (ch) {
+            in '\u1040'..'\u1049' -> ('0'.code + (ch.code - '\u1040'.code)).toChar()
+            else -> ch
+        }
+        if (mapped.isDigit() || mapped == '.') sb.append(mapped)
+    }
+    return sb.toString()
+}
+
 @Composable
 private fun MonthlyStudentAttendanceRow(
     item: MonthlyStudentAttendanceInput,
     schoolDays: Int,
+    resetToken: Int,
+    isSavedInDb: Boolean,
     canEdit: Boolean,
     onUpdate: (Double, Double, Double) -> Unit
 ) {
-    var presentText by remember(item.presentDays) {
+    // Key strictly by (studentId, resetToken) so clearing or typing in a box NEVER resets mid-keystroke
+    var presentText by remember(item.studentId, resetToken) {
         val s = if (item.presentDays % 1.0 == 0.0) item.presentDays.toInt().toString() else item.presentDays.toString()
         mutableStateOf(s)
     }
-    var absentText by remember(item.absentDays) {
+    var absentText by remember(item.studentId, resetToken) {
         val s = if (item.absentDays % 1.0 == 0.0) item.absentDays.toInt().toString() else item.absentDays.toString()
         mutableStateOf(s)
     }
-    var leaveText by remember(item.leaveDays) {
+    var leaveText by remember(item.studentId, resetToken) {
         val s = if (item.leaveDays % 1.0 == 0.0) item.leaveDays.toInt().toString() else item.leaveDays.toString()
         mutableStateOf(s)
     }
@@ -1182,27 +1302,36 @@ private fun MonthlyStudentAttendanceRow(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Text(
-            text = item.studentName,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.weight(1.5f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Column(modifier = Modifier.weight(1.5f)) {
+            Text(
+                text = item.studentName,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = if (isSavedInDb) "Saved" else "Not Saved",
+                fontSize = 9.sp,
+                color = if (isSavedInDb) Color(0xFF2E7D32) else Color.Gray,
+                maxLines = 1
+            )
+        }
 
         // Present Days
         Box(modifier = Modifier.weight(1.0f).padding(horizontal = 2.dp)) {
             MonthlyNumberInputBox(
                 value = presentText,
                 onValueChange = { str ->
-                    val clean = str.filter { it.isDigit() || it == '.' }
+                    val clean = normalizeDecimalDigits(str)
                     presentText = clean
-                    val p = clean.toDoubleOrNull() ?: 0.0
-                    val l = leaveText.toDoubleOrNull() ?: 0.0
-                    val a = (schoolDays.toDouble() - p - l).coerceAtLeast(0.0)
-                    absentText = if (a % 1.0 == 0.0) a.toInt().toString() else a.toString()
-                    onUpdate(p, a, l)
+                    if (clean.isNotEmpty() && !clean.endsWith(".")) {
+                        val p = (clean.toDoubleOrNull() ?: 0.0).coerceIn(0.0, schoolDays.toDouble())
+                        val l = (leaveText.toDoubleOrNull() ?: 0.0).coerceIn(0.0, (schoolDays.toDouble() - p).coerceAtLeast(0.0))
+                        val a = (schoolDays.toDouble() - p - l).coerceAtLeast(0.0)
+                        absentText = if (a % 1.0 == 0.0) a.toInt().toString() else a.toString()
+                        onUpdate(p, a, l)
+                    }
                 },
                 color = Color(0xFF15803D),
                 enabled = canEdit
@@ -1214,13 +1343,15 @@ private fun MonthlyStudentAttendanceRow(
             MonthlyNumberInputBox(
                 value = absentText,
                 onValueChange = { str ->
-                    val clean = str.filter { it.isDigit() || it == '.' }
+                    val clean = normalizeDecimalDigits(str)
                     absentText = clean
-                    val a = clean.toDoubleOrNull() ?: 0.0
-                    val l = leaveText.toDoubleOrNull() ?: 0.0
-                    val p = (schoolDays.toDouble() - a - l).coerceAtLeast(0.0)
-                    presentText = if (p % 1.0 == 0.0) p.toInt().toString() else p.toString()
-                    onUpdate(p, a, l)
+                    if (clean.isNotEmpty() && !clean.endsWith(".")) {
+                        val a = (clean.toDoubleOrNull() ?: 0.0).coerceIn(0.0, schoolDays.toDouble())
+                        val l = (leaveText.toDoubleOrNull() ?: 0.0).coerceIn(0.0, (schoolDays.toDouble() - a).coerceAtLeast(0.0))
+                        val p = (schoolDays.toDouble() - a - l).coerceAtLeast(0.0)
+                        presentText = if (p % 1.0 == 0.0) p.toInt().toString() else p.toString()
+                        onUpdate(p, a, l)
+                    }
                 },
                 color = Color(0xFFB91C1C),
                 enabled = canEdit
@@ -1232,13 +1363,15 @@ private fun MonthlyStudentAttendanceRow(
             MonthlyNumberInputBox(
                 value = leaveText,
                 onValueChange = { str ->
-                    val clean = str.filter { it.isDigit() || it == '.' }
+                    val clean = normalizeDecimalDigits(str)
                     leaveText = clean
-                    val l = clean.toDoubleOrNull() ?: 0.0
-                    val a = absentText.toDoubleOrNull() ?: 0.0
-                    val p = (schoolDays.toDouble() - a - l).coerceAtLeast(0.0)
-                    presentText = if (p % 1.0 == 0.0) p.toInt().toString() else p.toString()
-                    onUpdate(p, a, l)
+                    if (clean.isNotEmpty() && !clean.endsWith(".")) {
+                        val l = (clean.toDoubleOrNull() ?: 0.0).coerceIn(0.0, schoolDays.toDouble())
+                        val a = (absentText.toDoubleOrNull() ?: 0.0).coerceIn(0.0, (schoolDays.toDouble() - l).coerceAtLeast(0.0))
+                        val p = (schoolDays.toDouble() - a - l).coerceAtLeast(0.0)
+                        presentText = if (p % 1.0 == 0.0) p.toInt().toString() else p.toString()
+                        onUpdate(p, a, l)
+                    }
                 },
                 color = Color(0xFF65558F),
                 enabled = canEdit

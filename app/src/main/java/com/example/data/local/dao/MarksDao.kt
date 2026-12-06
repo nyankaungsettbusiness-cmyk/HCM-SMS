@@ -31,6 +31,9 @@ interface MarksDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOrUpdateMark(mark: StudentMarkEntity): Long
 
+    @Query("SELECT * FROM student_marks WHERE assessmentId = :assessmentId")
+    suspend fun getMarksForAssessmentDirect(assessmentId: Long): List<StudentMarkEntity>
+
     @Query("SELECT * FROM student_marks WHERE isDirty = 1 LIMIT :limit")
     suspend fun getStudentMarksForSync(limit: Int = 300): List<StudentMarkEntity>
 

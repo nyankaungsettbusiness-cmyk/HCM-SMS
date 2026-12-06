@@ -70,8 +70,8 @@ interface AssessmentDao {
     @Query("DELETE FROM assessments WHERE id = :id")
     suspend fun deleteAssessment(id: Long)
 
-    @Query("UPDATE assessments SET status = :status WHERE id = :id")
-    suspend fun updateAssessmentStatus(id: Long, status: AssessmentStatus)
+    @Query("UPDATE assessments SET status = :status, isDirty = 1, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateAssessmentStatus(id: Long, status: AssessmentStatus, updatedAt: Long = System.currentTimeMillis())
 
     // Schedule operations
     @Insert(onConflict = OnConflictStrategy.REPLACE)

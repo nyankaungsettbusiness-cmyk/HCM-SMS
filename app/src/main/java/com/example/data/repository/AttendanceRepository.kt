@@ -66,11 +66,54 @@ class AttendanceRepository(
     }
 
     suspend fun saveAttendanceRecords(records: List<AttendanceRecordEntity>) {
-        val dirtyRecords = records.map {
-            it.copy(isDirty = true, updatedAt = System.currentTimeMillis())
+        if (records.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val first = records.first()
+        val existingList = attendanceDao.getAttendanceForSessionDirect(
+            academicYear = first.academicYear,
+            date = first.date,
+            session = first.session,
+            grade = first.grade
+        )
+        val existingByStudent = existingList.groupBy { it.studentId }
+        val toWrite = mutableListOf<AttendanceRecordEntity>()
+
+        for (rec in records) {
+            val candidates = existingByStudent[rec.studentId].orEmpty()
+            val matched = candidates.firstOrNull {
+                it.className.equals(rec.className, ignoreCase = true)
+            } ?: candidates.firstOrNull()
+
+            // Skip writing & dirtying rows whose state is already identical and active in Room
+            if (matched != null &&
+                !matched.isDeleted &&
+                matched.status == rec.status &&
+                matched.className.equals(rec.className, ignoreCase = true) &&
+                matched.grade.equals(rec.grade, ignoreCase = true) &&
+                matched.uuid.isNotBlank()
+            ) {
+                continue
+            }
+
+            val resolvedId = if (rec.id > 0L) rec.id else (matched?.id ?: 0L)
+            val resolvedUuid = rec.uuid.ifBlank { matched?.uuid.orEmpty() }
+                .ifBlank { java.util.UUID.randomUUID().toString() }
+
+            toWrite.add(
+                rec.copy(
+                    id = resolvedId,
+                    uuid = resolvedUuid,
+                    isDirty = true,
+                    isDeleted = false,
+                    updatedAt = now
+                )
+            )
         }
-        attendanceDao.insertOrUpdateAttendance(dirtyRecords)
-        triggerBackgroundSync()
+
+        if (toWrite.isNotEmpty()) {
+            attendanceDao.insertOrUpdateAttendance(toWrite)
+            triggerBackgroundSync()
+        }
     }
 
     suspend fun resetSessionAttendance(
@@ -176,7 +219,9 @@ class AttendanceRepository(
 
         val weekdays = getWeekdaysForMonth(year, month, schoolDays)
         val existingRecords = attendanceDao.getAttendanceForClassMonthSync(academicYear, grade, className, prefix)
-        val existingByKey = existingRecords.associateBy { "${it.studentId}_${it.date}_${it.session.name}" }
+        val existingByKey = existingRecords
+            .sortedBy { if (it.isDeleted) 1 else 0 }
+            .associateBy { "${it.studentId}_${it.date}_${it.session.name}" }
         val reusedIds = mutableSetOf<Long>()
 
         val newRecords = mutableListOf<AttendanceRecordEntity>()
@@ -185,11 +230,11 @@ class AttendanceRepository(
         for (input in inputs) {
             val studentObj = studentDao.getStudentById(input.studentId)
             val studentClass = if (studentObj != null && studentObj.className.isNotBlank() && studentObj.className != "All") {
-                studentObj.className
+                studentObj.className.removePrefix("Class ").removePrefix("class ").trim().ifBlank { "A" }
             } else if (className != "All") {
-                className
+                className.removePrefix("Class ").removePrefix("class ").trim().ifBlank { "A" }
             } else {
-                studentObj?.className ?: "A"
+                "A"
             }
 
             val totalSessions = (schoolDays * 2).coerceAtLeast(0)
@@ -214,11 +259,22 @@ class AttendanceRepository(
                     }
 
                     val existing = existingByKey["${input.studentId}_${dateStr}_${session.name}"]
-                    val canReuse = existing != null && existing.className.equals(studentClass, ignoreCase = true)
-                    if (canReuse && existing != null) {
+                    if (existing != null) {
                         reusedIds.add(existing.id)
                     }
-                    val stableUuid = if (canReuse && existing != null && existing.uuid.isNotBlank()) {
+
+                    // Optimization & safety: if this day+session is already stored identically and active, don't rewrite or mark dirty!
+                    if (existing != null &&
+                        !existing.isDeleted &&
+                        existing.status == status &&
+                        existing.className.equals(studentClass, ignoreCase = true) &&
+                        existing.grade.equals(grade, ignoreCase = true) &&
+                        existing.uuid.isNotBlank()
+                    ) {
+                        continue
+                    }
+
+                    val stableUuid = if (existing != null && existing.uuid.isNotBlank()) {
                         existing.uuid
                     } else {
                         java.util.UUID.randomUUID().toString()
@@ -226,7 +282,7 @@ class AttendanceRepository(
 
                     newRecords.add(
                         AttendanceRecordEntity(
-                            id = if (canReuse && existing != null) existing.id else 0L,
+                            id = existing?.id ?: 0L,
                             academicYear = academicYear,
                             date = dateStr,
                             session = session,
@@ -248,9 +304,10 @@ class AttendanceRepository(
             }
         }
 
-        // Soft-delete any leftover days in this month that are no longer in the schedule so cloud stays in sync
+        // Soft-delete only leftover/out-of-schedule days for the students present in inputs (never wipe other students if filtered)
+        val inputStudentIds = inputs.map { it.studentId }.toSet()
         for (oldRec in existingRecords) {
-            if (oldRec.id !in reusedIds && !oldRec.isDeleted) {
+            if (oldRec.studentId in inputStudentIds && oldRec.id !in reusedIds && !oldRec.isDeleted) {
                 newRecords.add(
                     oldRec.copy(
                         isDeleted = true,

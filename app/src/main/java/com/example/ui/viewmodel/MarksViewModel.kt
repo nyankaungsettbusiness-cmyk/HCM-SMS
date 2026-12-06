@@ -61,7 +61,29 @@ data class EditableMarkRow(
     val questionMarksJson: String? = null,
     val questionMarks: Map<String, Double> = emptyMap(),
     val existingId: Long = 0L,
-    val uuid: String = ""
+    val uuid: String = "",
+    val isDraft: Boolean = false,
+    val isDirty: Boolean = false,
+    val studentStream: String = ""
+)
+
+private data class MarkEditKey(
+    val assessmentId: Long,
+    val subjectName: String,
+    val studentId: Long
+)
+
+private data class DraftMarkEdit(
+    val obtainedText: String,
+    val obtainedMarks: Double?,
+    val passMark: Int,
+    val distinctionMark: Int,
+    val isPassed: Boolean,
+    val isDistinction: Boolean,
+    val remarks: String,
+    val errorMessage: String? = null,
+    val questionMarksJson: String? = null,
+    val questionMarks: Map<String, Double> = emptyMap()
 )
 
 class MarksViewModel(
@@ -83,7 +105,7 @@ class MarksViewModel(
     }
 
     val selectedGrade = MutableStateFlow("G5")
-    val selectedStream = MutableStateFlow("STEAMS-1")
+    val selectedStream = MutableStateFlow("ALL STREAMS")
     val selectedClass = MutableStateFlow("All Classes")
     val selectedAssessment = MutableStateFlow<AssessmentEntity?>(null)
     val selectedSubject = MutableStateFlow("Mathematics")
@@ -91,6 +113,11 @@ class MarksViewModel(
     val searchQuery = MutableStateFlow("")
     val filterStatus = MutableStateFlow(MarkFilterStatus.ALL)
     val sortOption = MutableStateFlow(MarkSortOption.ROLL_ASC)
+
+    private val _isSaving = MutableStateFlow(false)
+    val isSaving: StateFlow<Boolean> = _isSaving.asStateFlow()
+
+    private val draftEdits = MutableStateFlow<Map<MarkEditKey, DraftMarkEdit>>(emptyMap())
 
     // Dual Mode: Total Mark Mode (default false for simple backdated entry) vs Question Breakdown Mode
     val isQuestionBreakdownMode = MutableStateFlow(false)
@@ -175,12 +202,24 @@ class MarksViewModel(
                 }
             }
         }.filter { student ->
-            val matchesGrade = student.gradeName.equals(filter.grade, ignoreCase = true)
-            val matchesClass = filter.className == "All Classes" || filter.className == "All" || student.className.equals(filter.className, ignoreCase = true)
+            val stGrade = student.gradeName.trim()
+            val selGrade = filter.grade.trim()
+            val matchesGrade = stGrade.equals(selGrade, ignoreCase = true) ||
+                (selGrade.equals("KG", ignoreCase = true) && (stGrade.equals("KG", ignoreCase = true) || stGrade.contains("Kindergarten", ignoreCase = true)))
+
+            val normalizedFilterClass = filter.className.removePrefix("Class ").removePrefix("class ").trim()
+            val matchesClass = normalizedFilterClass.equals("All Classes", ignoreCase = true) ||
+                normalizedFilterClass.equals("All", ignoreCase = true) ||
+                normalizedFilterClass.isBlank() ||
+                student.className.trim().equals(normalizedFilterClass, ignoreCase = true) ||
+                (normalizedFilterClass.equals("A", ignoreCase = true) && (student.className.isBlank() || student.className.equals("None", ignoreCase = true) || student.className.trim() == "-"))
+
             val matchesStream = if (SchoolPolicy.isHighSchool(filter.grade)) {
                 val stStream = student.stream.trim().uppercase()
                 val selStream = filter.stream.trim().uppercase()
-                if (stStream.isBlank()) {
+                if (selStream.isBlank() || selStream == "ALL" || selStream.contains("ALL STREAM")) {
+                    true
+                } else if (stStream.isBlank()) {
                     true
                 } else if (selStream.contains("1")) {
                     stStream.contains("1") || stStream.contains("BIO")
@@ -221,60 +260,107 @@ class MarksViewModel(
     val isLocked: StateFlow<Boolean> = lockStatus.map { it?.isLocked == true }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
-    // In-memory editable rows state
-    val editableMarkRows = MutableStateFlow<List<EditableMarkRow>>(emptyList())
+    // Reactive editable rows combining DB state with unsaved draft edits so sync/Flow updates never wipe typed marks
+    val editableMarkRows: StateFlow<List<EditableMarkRow>> = combine(
+        classStudents,
+        dbMarks,
+        selectedAssessment,
+        selectedSubject,
+        draftEdits
+    ) { students, marks, assessment, subject, drafts ->
+        val level = getEducationLevel(selectedGrade.value)
+        val passMark = marksRepository.getPassMarkForSubject(level, subject)
+        val distinctionMark = marksRepository.getDistinctionMarkForSubject(level, subject)
+        val maxMark = assessment?.maxMarks ?: 100
+        val asmId = assessment?.id ?: 0L
+        val normSubject = subject.trim()
+
+        val markMap = marks.associateBy { it.studentId }
+
+        students.map { student ->
+            val existing = markMap[student.id]
+            val draft = drafts[MarkEditKey(asmId, normSubject, student.id)]
+
+            if (draft != null) {
+                EditableMarkRow(
+                    studentId = student.id,
+                    studentCode = student.studentCode,
+                    studentName = student.name,
+                    rollNo = student.rollNumber,
+                    maxMarks = maxMark,
+                    obtainedText = draft.obtainedText,
+                    obtainedMarks = draft.obtainedMarks,
+                    passMark = passMark,
+                    distinctionMark = distinctionMark,
+                    isPassed = draft.obtainedMarks != null && draft.obtainedMarks >= passMark,
+                    isDistinction = draft.obtainedMarks != null && draft.obtainedMarks >= distinctionMark,
+                    remarks = draft.remarks,
+                    errorMessage = draft.errorMessage,
+                    questionMarksJson = draft.questionMarksJson,
+                    questionMarks = draft.questionMarks,
+                    existingId = existing?.id ?: 0L,
+                    uuid = existing?.uuid ?: "",
+                    isDraft = true,
+                    isDirty = existing?.isDirty ?: false,
+                    studentStream = student.stream
+                )
+            } else {
+                val obtainedVal = existing?.obtainedMarks
+                val textVal = obtainedVal?.let {
+                    if (it % 1.0 == 0.0) it.toInt().toString() else it.toString()
+                } ?: ""
+
+                val qJson = existing?.questionMarksJson
+                val qMarksMap = com.example.data.policy.ExamQuestionBlueprintHelper.parseQuestionMarks(qJson)
+
+                EditableMarkRow(
+                    studentId = student.id,
+                    studentCode = student.studentCode,
+                    studentName = student.name,
+                    rollNo = student.rollNumber,
+                    maxMarks = maxMark,
+                    obtainedText = textVal,
+                    obtainedMarks = obtainedVal,
+                    passMark = passMark,
+                    distinctionMark = distinctionMark,
+                    isPassed = obtainedVal != null && obtainedVal >= passMark,
+                    isDistinction = obtainedVal != null && obtainedVal >= distinctionMark,
+                    remarks = existing?.remarks ?: "",
+                    errorMessage = null,
+                    questionMarksJson = qJson,
+                    questionMarks = qMarksMap,
+                    existingId = existing?.id ?: 0L,
+                    uuid = existing?.uuid ?: "",
+                    isDraft = false,
+                    isDirty = existing?.isDirty ?: false,
+                    studentStream = student.stream
+                )
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val pendingDraftCount: StateFlow<Int> = combine(
+        draftEdits,
+        selectedAssessment,
+        selectedSubject
+    ) { drafts, assessment, subject ->
+        val asmId = assessment?.id ?: 0L
+        val normSubject = subject.trim()
+        drafts.keys.count { it.assessmentId == asmId && it.subjectName == normSubject }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     init {
         viewModelScope.launch {
             availableSubjectsForGrade.collect { subjects ->
-                if (subjects.isNotEmpty() && !subjects.contains(selectedSubject.value)) {
+                val curSub = selectedSubject.value
+                val asmSub = selectedAssessment.value?.subjectName.orEmpty()
+                val matchesAsmSub = asmSub.isNotBlank() &&
+                    !asmSub.equals("All Subjects", ignoreCase = true) &&
+                    !asmSub.equals("All", ignoreCase = true) &&
+                    asmSub.equals(curSub, ignoreCase = true)
+                if (subjects.isNotEmpty() && subjects.none { it.equals(curSub, ignoreCase = true) } && !matchesAsmSub) {
                     selectedSubject.value = subjects.first()
                 }
-            }
-        }
-
-        // Sync students and saved DB marks into editable rows
-        viewModelScope.launch {
-            combine(classStudents, dbMarks, selectedAssessment, selectedSubject) { students, marks, assessment, subject ->
-                val level = getEducationLevel(selectedGrade.value)
-                val passMark = marksRepository.getPassMark(level, subject)
-                val distinctionMark = marksRepository.getDistinctionMark(level, subject)
-                val maxMark = assessment?.maxMarks ?: 100
-
-                val markMap = marks.associateBy { it.studentId }
-
-                students.map { student ->
-                    val existing = markMap[student.id]
-                    val obtainedVal = existing?.obtainedMarks
-                    val textVal = obtainedVal?.let {
-                        if (it % 1.0 == 0.0) it.toInt().toString() else it.toString()
-                    } ?: ""
-
-                    val qJson = existing?.questionMarksJson
-                    val qMarksMap = com.example.data.policy.ExamQuestionBlueprintHelper.parseQuestionMarks(qJson)
-
-                    EditableMarkRow(
-                        studentId = student.id,
-                        studentCode = student.studentCode,
-                        studentName = student.name,
-                        rollNo = student.rollNumber,
-                        maxMarks = maxMark,
-                        obtainedText = textVal,
-                        obtainedMarks = obtainedVal,
-                        passMark = passMark,
-                        distinctionMark = distinctionMark,
-                        isPassed = obtainedVal != null && obtainedVal >= passMark,
-                        isDistinction = obtainedVal != null && obtainedVal >= distinctionMark,
-                        remarks = existing?.remarks ?: "",
-                        errorMessage = null,
-                        questionMarksJson = qJson,
-                        questionMarks = qMarksMap,
-                        existingId = existing?.id ?: 0L,
-                        uuid = existing?.uuid ?: ""
-                    )
-                }
-            }.collect { rows ->
-                editableMarkRows.value = rows
             }
         }
     }
@@ -312,68 +398,95 @@ class MarksViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Update cell value with real-time validation
+    private fun normalizeNumericInput(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (ch in raw.trim()) {
+            when (ch) {
+                in '\u1040'..'\u1049' -> sb.append(('0'.code + (ch.code - '\u1040'.code)).toChar())
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    // Update cell value with real-time validation (stored in draftEdits so sync never overwrites live input)
     fun updateObtainedMark(studentId: Long, input: String) {
         if (isLocked.value) return
+        val assessmentId = selectedAssessment.value?.id ?: 0L
+        val normSubject = selectedSubject.value.trim()
+        val target = editableMarkRows.value.firstOrNull { it.studentId == studentId } ?: return
 
-        val currentList = editableMarkRows.value.toMutableList()
-        val index = currentList.indexOfFirst { it.studentId == studentId }
-        if (index != -1) {
-            val target = currentList[index]
-            // Allow up to maxOf(target.maxMarks, 100) so teachers entering standard 0-100 exam marks are not blocked by accidental low maxMarks
-            val max = if (target.maxMarks > 0) maxOf(target.maxMarks, 100) else 100
+        val normalizedInput = normalizeNumericInput(input)
+        // Allow up to maxOf(target.maxMarks, 100) so teachers entering standard 0-100 exam marks are not blocked by accidental low maxMarks
+        val max = if (target.maxMarks > 0) maxOf(target.maxMarks, 100) else 100
 
-            var errorMsg: String? = null
-            val numVal = input.toDoubleOrNull()
+        var errorMsg: String? = null
+        val numVal = normalizedInput.toDoubleOrNull()
 
-            if (input.isNotBlank() && numVal == null) {
-                errorMsg = "Invalid Number"
-            } else if (numVal != null) {
-                if (numVal < 0) {
-                    errorMsg = "Marks cannot be negative"
-                } else if (numVal > max) {
-                    errorMsg = "Marks cannot exceed $max"
-                }
+        if (normalizedInput.isNotBlank() && numVal == null) {
+            errorMsg = "Invalid Number"
+        } else if (numVal != null) {
+            if (numVal < 0) {
+                errorMsg = "Marks cannot be negative"
+            } else if (numVal > max) {
+                errorMsg = "Max mark is $max"
             }
+        }
 
-            val validObtained = if (errorMsg == null) numVal else null
-            val passed = validObtained != null && validObtained >= target.passMark
-            val distinction = validObtained != null && validObtained >= target.distinctionMark
+        val validObtained = if (errorMsg == null) numVal else null
+        val passed = validObtained != null && validObtained >= target.passMark
+        val distinction = validObtained != null && validObtained >= target.distinctionMark
 
-            currentList[index] = target.copy(
-                obtainedText = input,
+        val key = MarkEditKey(assessmentId, normSubject, studentId)
+        val currentMap = draftEdits.value.toMutableMap()
+        if (target.existingId == 0L && normalizedInput.isBlank() && target.remarks.isBlank() && target.questionMarks.isEmpty()) {
+            currentMap.remove(key)
+        } else {
+            currentMap[key] = DraftMarkEdit(
+                obtainedText = normalizedInput,
                 obtainedMarks = validObtained,
+                passMark = target.passMark,
+                distinctionMark = target.distinctionMark,
                 isPassed = passed,
                 isDistinction = distinction,
-                errorMessage = errorMsg
+                remarks = target.remarks,
+                errorMessage = errorMsg,
+                questionMarksJson = target.questionMarksJson,
+                questionMarks = target.questionMarks
             )
-            editableMarkRows.value = currentList
         }
+        draftEdits.value = currentMap
     }
 
     fun updateQuestionMarks(studentId: Long, marksMap: Map<String, Double>) {
         if (isLocked.value) return
-        val currentList = editableMarkRows.value.toMutableList()
-        val index = currentList.indexOfFirst { it.studentId == studentId }
-        if (index != -1) {
-            val target = currentList[index]
-            val totalObtained = marksMap.values.sum()
-            val textVal = if (totalObtained % 1.0 == 0.0) totalObtained.toInt().toString() else String.format(java.util.Locale.US, "%.1f", totalObtained)
-            val passed = totalObtained >= target.passMark
-            val distinction = totalObtained >= target.distinctionMark
-            val json = com.example.data.policy.ExamQuestionBlueprintHelper.serializeQuestionMarks(marksMap)
+        val assessmentId = selectedAssessment.value?.id ?: 0L
+        val normSubject = selectedSubject.value.trim()
+        val target = editableMarkRows.value.firstOrNull { it.studentId == studentId } ?: return
 
-            currentList[index] = target.copy(
-                obtainedText = textVal,
-                obtainedMarks = totalObtained,
-                isPassed = passed,
-                isDistinction = distinction,
-                errorMessage = null,
-                questionMarksJson = json,
-                questionMarks = marksMap
-            )
-            editableMarkRows.value = currentList
-        }
+        val max = if (target.maxMarks > 0) maxOf(target.maxMarks, 100) else 100
+        val totalObtained = marksMap.values.sum()
+        val textVal = if (totalObtained % 1.0 == 0.0) totalObtained.toInt().toString() else String.format(java.util.Locale.US, "%.1f", totalObtained)
+        val errorMsg = if (totalObtained > max) "Max mark is $max" else null
+        val passed = errorMsg == null && totalObtained >= target.passMark
+        val distinction = errorMsg == null && totalObtained >= target.distinctionMark
+        val json = com.example.data.policy.ExamQuestionBlueprintHelper.serializeQuestionMarks(marksMap)
+
+        val key = MarkEditKey(assessmentId, normSubject, studentId)
+        val currentMap = draftEdits.value.toMutableMap()
+        currentMap[key] = DraftMarkEdit(
+            obtainedText = textVal,
+            obtainedMarks = if (errorMsg == null) totalObtained else null,
+            passMark = target.passMark,
+            distinctionMark = target.distinctionMark,
+            isPassed = passed,
+            isDistinction = distinction,
+            remarks = target.remarks,
+            errorMessage = errorMsg,
+            questionMarksJson = json,
+            questionMarks = marksMap
+        )
+        draftEdits.value = currentMap
     }
 
     // Question analytics across all students in the class
@@ -416,15 +529,36 @@ class MarksViewModel(
 
     fun updateRemarks(studentId: Long, remarks: String) {
         if (isLocked.value) return
-        val currentList = editableMarkRows.value.toMutableList()
-        val index = currentList.indexOfFirst { it.studentId == studentId }
-        if (index != -1) {
-            currentList[index] = currentList[index].copy(remarks = remarks)
-            editableMarkRows.value = currentList
+        val assessmentId = selectedAssessment.value?.id ?: 0L
+        val normSubject = selectedSubject.value.trim()
+        val target = editableMarkRows.value.firstOrNull { it.studentId == studentId } ?: return
+
+        val key = MarkEditKey(assessmentId, normSubject, studentId)
+        val currentMap = draftEdits.value.toMutableMap()
+        currentMap[key] = DraftMarkEdit(
+            obtainedText = target.obtainedText,
+            obtainedMarks = target.obtainedMarks,
+            passMark = target.passMark,
+            distinctionMark = target.distinctionMark,
+            isPassed = target.isPassed,
+            isDistinction = target.isDistinction,
+            remarks = remarks,
+            errorMessage = target.errorMessage,
+            questionMarksJson = target.questionMarksJson,
+            questionMarks = target.questionMarks
+        )
+        draftEdits.value = currentMap
+    }
+
+    fun discardCurrentDrafts() {
+        val assessmentId = selectedAssessment.value?.id ?: 0L
+        val normSubject = selectedSubject.value.trim()
+        draftEdits.value = draftEdits.value.filterKeys {
+            !(it.assessmentId == assessmentId && it.subjectName == normSubject)
         }
     }
 
-    // Save Draft / Quick Save to database
+    // Save Draft / Quick Save to database: only persists entered/modified rows (never creates fake 0.0 rows for blanks) and saves valid rows even if another row has an inline error
     fun saveAllMarks(currentUserName: String, onComplete: (Boolean, String) -> Unit) {
         val assessment = selectedAssessment.value
         if (assessment == null) {
@@ -432,42 +566,103 @@ class MarksViewModel(
             return
         }
 
+        if (_isSaving.value) return
+
         val rows = editableMarkRows.value
-        val hasErrors = rows.any { it.errorMessage != null }
-        if (hasErrors) {
-            onComplete(false, "Please fix validation errors before saving.")
+        val invalidRows = rows.filter { it.errorMessage != null }
+        val validCandidateRows = rows.filter { row ->
+            row.errorMessage == null && (
+                row.isDraft ||
+                (row.existingId == 0L && (row.obtainedMarks != null || row.remarks.isNotBlank() || !row.questionMarksJson.isNullOrBlank()))
+            )
+        }
+
+        if (validCandidateRows.isEmpty()) {
+            if (invalidRows.isNotEmpty()) {
+                val firstErr = invalidRows.first()
+                onComplete(false, "Cannot save: ${firstErr.studentName} (${firstErr.errorMessage})")
+            } else {
+                onComplete(true, "All entered marks are already saved.")
+            }
             return
         }
 
         viewModelScope.launch {
-            val now = System.currentTimeMillis()
-            val markEntities = rows.map { row ->
-                val stableUuid = row.uuid.ifBlank { java.util.UUID.randomUUID().toString() }
-                StudentMarkEntity(
-                    id = row.existingId,
-                    assessmentId = assessment.id,
-                    studentId = row.studentId,
-                    studentCode = row.studentCode,
-                    studentName = row.studentName,
-                    rollNo = row.rollNo,
-                    subjectName = selectedSubject.value,
-                    maxMarks = row.maxMarks,
-                    obtainedMarks = row.obtainedMarks,
-                    passMark = row.passMark,
-                    distinctionMark = row.distinctionMark,
-                    isPassed = row.isPassed,
-                    isDistinction = row.isDistinction,
-                    remarks = row.remarks,
-                    questionMarksJson = row.questionMarksJson,
-                    updatedAt = now,
-                    updatedBy = currentUserName,
-                    uuid = stableUuid,
-                    isDirty = true,
-                    isDeleted = false
-                )
+            _isSaving.value = true
+            try {
+                val now = System.currentTimeMillis()
+                val subject = selectedSubject.value.trim()
+                val markEntities = mutableListOf<StudentMarkEntity>()
+                val savedStudentIds = mutableSetOf<Long>()
+
+                for (row in validCandidateRows) {
+                    val isClearedExisting = row.existingId > 0L &&
+                        row.obtainedMarks == null &&
+                        row.obtainedText.isBlank() &&
+                        row.remarks.isBlank() &&
+                        row.questionMarks.isEmpty()
+
+                    val isBlankNew = row.existingId == 0L &&
+                        row.obtainedMarks == null &&
+                        row.obtainedText.isBlank() &&
+                        row.remarks.isBlank() &&
+                        row.questionMarks.isEmpty()
+
+                    if (isBlankNew) {
+                        savedStudentIds.add(row.studentId)
+                        continue
+                    }
+
+                    val stableUuid = row.uuid.ifBlank { java.util.UUID.randomUUID().toString() }
+                    markEntities.add(
+                        StudentMarkEntity(
+                            id = row.existingId,
+                            assessmentId = assessment.id,
+                            studentId = row.studentId,
+                            studentCode = row.studentCode,
+                            studentName = row.studentName,
+                            rollNo = row.rollNo,
+                            subjectName = subject,
+                            maxMarks = row.maxMarks,
+                            obtainedMarks = if (isClearedExisting) null else row.obtainedMarks,
+                            passMark = row.passMark,
+                            distinctionMark = row.distinctionMark,
+                            isPassed = if (isClearedExisting) false else row.isPassed,
+                            isDistinction = if (isClearedExisting) false else row.isDistinction,
+                            remarks = row.remarks,
+                            questionMarksJson = if (isClearedExisting) null else row.questionMarksJson,
+                            updatedAt = now,
+                            updatedBy = currentUserName,
+                            uuid = stableUuid,
+                            isDirty = true,
+                            isDeleted = isClearedExisting
+                        )
+                    )
+                    savedStudentIds.add(row.studentId)
+                }
+
+                if (markEntities.isNotEmpty()) {
+                    marksRepository.saveMarks(markEntities)
+                }
+
+                // Clear drafts only for saved valid rows; keep any invalid rows so teacher can fix them
+                draftEdits.value = draftEdits.value.filterKeys { key ->
+                    !(key.assessmentId == assessment.id && key.subjectName == subject && key.studentId in savedStudentIds)
+                }
+
+                val savedCount = markEntities.size
+                val msg = when {
+                    invalidRows.isNotEmpty() ->
+                        "Saved $savedCount mark(s). Skipped ${invalidRows.size} invalid (${invalidRows.joinToString { "${it.studentName}: ${it.errorMessage}" }})."
+                    savedCount > 0 ->
+                        "Successfully saved marks for $savedCount students."
+                    else ->
+                        "All entered marks are already saved."
+                }
+                onComplete(invalidRows.isEmpty() || savedCount > 0, msg)
+            } finally {
+                _isSaving.value = false
             }
-            marksRepository.saveMarks(markEntities)
-            onComplete(true, "Successfully saved marks for ${rows.size} students.")
         }
     }
 

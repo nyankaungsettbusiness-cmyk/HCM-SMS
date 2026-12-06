@@ -179,7 +179,7 @@ class SyncRepository(
                 dirtyCount += it.getDirtyMarksCount()
                 dirtyCount += it.getDirtyResultsCount()
             }
-            attendanceDao?.let { dirtyCount += it.getAttendanceRecordsForSync(limit = 100).count { a -> a.isDirty } }
+            attendanceDao?.let { dirtyCount += it.getDirtyAttendanceCount() }
             assessmentDao?.let { dirtyCount += it.getAssessmentsForSync().count { a -> a.isDirty } }
             academicYearDao?.let { dirtyCount += it.getAcademicYearsForSync().count { y -> y.isDirty } }
             schoolPolicyDao?.let {

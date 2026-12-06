@@ -173,17 +173,28 @@ object ReportGeneratorEngine {
         attendanceRecords: List<AttendanceRecordEntity>
     ): ReportAttendanceSummary {
         val studentRecords = attendanceRecords.filter {
-            it.studentId == studentId && (it.academicYear == academicYear || academicYear.isBlank())
+            !it.isDeleted &&
+                it.studentId == studentId &&
+                (it.academicYear.equals(academicYear, ignoreCase = true) || academicYear.isBlank() || it.academicYear.isBlank())
         }
 
-        // Cumulative totals
-        val cumTotal = studentRecords.size.coerceAtLeast(1)
-        val cumPresent = studentRecords.count { it.status == AttendanceStatus.PRESENT }
-        val cumAbsent = studentRecords.count { it.status == AttendanceStatus.ABSENT }
-        val cumLeave = studentRecords.count { it.status == AttendanceStatus.LEAVE }
-        val cumPct = (cumPresent.toDouble() / cumTotal.toDouble()) * 100.0
+        val cumHasDualSessions = studentRecords.groupBy { it.date }.any { it.value.size > 1 }
+        val cumDivisor = if (cumHasDualSessions) 2.0 else 1.0
+        val cumTotalSessions = studentRecords.size
+        val cumPresentCount = studentRecords.count { it.status == AttendanceStatus.PRESENT }
+        val cumLateCount = studentRecords.count { it.status == AttendanceStatus.LATE }
+        val cumAbsentCount = studentRecords.count { it.status == AttendanceStatus.ABSENT }
 
-        // Selected month records
+        val cumTotal = if (cumTotalSessions > 0) (cumTotalSessions / cumDivisor).roundToInt().coerceAtLeast(1) else 0
+        val cumPresent = (cumPresentCount / cumDivisor).roundToInt()
+        val cumAbsent = (cumAbsentCount / cumDivisor).roundToInt()
+        val cumPct = if (cumTotalSessions > 0) {
+            ((cumPresentCount + cumLateCount * 0.5) / cumTotalSessions.toDouble()) * 100.0
+        } else {
+            0.0
+        }
+
+        // Selected month records: match strictly on month segment (YYYY-MM), never day segment or cross-month fallback
         val monthRecords = if (selectedMonth.isBlank() || selectedMonth.contains("All", ignoreCase = true)) {
             studentRecords
         } else {
@@ -203,19 +214,32 @@ object ReportGeneratorEngine {
                 else -> null
             }
             studentRecords.filter { record ->
+                val dateMonth = record.date.trim().split("-").getOrNull(1)
                 record.date.contains(selectedMonth, ignoreCase = true) ||
-                        (monthNum != null && (record.date.contains("-$monthNum-") || record.date.contains("-$monthNum"))) ||
-                        record.academicYear.contains(selectedMonth, ignoreCase = true)
-            }.ifEmpty { studentRecords }
+                    (monthNum != null && dateMonth == monthNum)
+            }
         }
 
-        val monthTotal = monthRecords.size.coerceAtLeast(1)
-        val monthPresent = monthRecords.count { it.status == AttendanceStatus.PRESENT }
-        val monthAbsent = monthRecords.count { it.status == AttendanceStatus.ABSENT }
-        val monthLeave = monthRecords.count { it.status == AttendanceStatus.LEAVE }
-        val monthPct = (monthPresent.toDouble() / monthTotal.toDouble()) * 100.0
+        val monthHasDualSessions = monthRecords.groupBy { it.date }.any { it.value.size > 1 }
+        val monthDivisor = if (monthHasDualSessions) 2.0 else 1.0
+        val monthTotalSessions = monthRecords.size
+        val monthPresentCount = monthRecords.count { it.status == AttendanceStatus.PRESENT }
+        val monthLateCount = monthRecords.count { it.status == AttendanceStatus.LATE }
+        val monthAbsentCount = monthRecords.count { it.status == AttendanceStatus.ABSENT }
+        val monthLeaveCount = monthRecords.count { it.status == AttendanceStatus.LEAVE }
+
+        val monthTotal = if (monthTotalSessions > 0) (monthTotalSessions / monthDivisor).roundToInt().coerceAtLeast(1) else 0
+        val monthPresent = (monthPresentCount / monthDivisor).roundToInt()
+        val monthAbsent = (monthAbsentCount / monthDivisor).roundToInt()
+        val monthLeave = (monthLeaveCount / monthDivisor).roundToInt()
+        val monthPct = if (monthTotalSessions > 0) {
+            ((monthPresentCount + monthLateCount * 0.5) / monthTotalSessions.toDouble()) * 100.0
+        } else {
+            0.0
+        }
 
         val badge = when {
+            monthTotalSessions == 0 -> "No Attendance Recorded"
             monthPct >= 95.0 -> "Excellent Attendance (${(monthPct * 10).roundToInt() / 10.0}%)"
             monthPct >= 85.0 -> "Good Attendance (${(monthPct * 10).roundToInt() / 10.0}%)"
             else -> "Needs Attention (${(monthPct * 10).roundToInt() / 10.0}%)"

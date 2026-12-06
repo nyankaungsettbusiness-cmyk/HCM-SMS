@@ -17,6 +17,17 @@ interface AttendanceDao {
     @Query("SELECT * FROM attendance_records WHERE isDirty = 1 LIMIT :limit")
     suspend fun getAttendanceRecordsForSync(limit: Int = 300): List<AttendanceRecordEntity>
 
+    @Query("SELECT COUNT(*) FROM attendance_records WHERE isDirty = 1")
+    suspend fun getDirtyAttendanceCount(): Int
+
+    @Query("SELECT * FROM attendance_records WHERE academicYear = :academicYear AND date = :date AND session = :session AND grade = :grade")
+    suspend fun getAttendanceForSessionDirect(
+        academicYear: String,
+        date: String,
+        session: AttendanceSession,
+        grade: String
+    ): List<AttendanceRecordEntity>
+
     @Query("SELECT * FROM attendance_records WHERE uuid = :uuid LIMIT 1")
     suspend fun getAttendanceRecordByUuid(uuid: String): AttendanceRecordEntity?
 
@@ -56,13 +67,14 @@ interface AttendanceDao {
     @Query("DELETE FROM attendance_records WHERE id = :id")
     suspend fun deleteAttendanceRecordById(id: Long)
 
-    @Query("DELETE FROM attendance_records WHERE academicYear = :academicYear AND date = :date AND session = :session AND grade = :grade AND (:className = 'All' OR className = :className)")
+    @Query("UPDATE attendance_records SET isDeleted = 1, isDirty = 1, updatedAt = :updatedAt WHERE academicYear = :academicYear AND date = :date AND session = :session AND grade = :grade AND (:className = 'All' OR className = :className)")
     suspend fun resetSessionAttendance(
         academicYear: String,
         date: String,
         session: AttendanceSession,
         grade: String,
-        className: String
+        className: String,
+        updatedAt: Long = System.currentTimeMillis()
     )
 
     @Query("SELECT * FROM attendance_records WHERE isDeleted = 0 ORDER BY recordedDateTime DESC")

@@ -46,11 +46,37 @@ class MarksRepository(
     }
 
     suspend fun saveMarks(marks: List<StudentMarkEntity>) {
-        val dirtyMarks = marks.map {
-            it.copy(isDirty = true, updatedAt = System.currentTimeMillis())
+        if (marks.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val byAssessment = marks.groupBy { it.assessmentId }
+        val resolvedMarks = mutableListOf<StudentMarkEntity>()
+
+        for ((asmId, group) in byAssessment) {
+            val existingRows = marksDao.getMarksForAssessmentDirect(asmId)
+            val existingByKey = existingRows.associateBy {
+                "${it.studentId}_${it.subjectName.trim().lowercase()}"
+            }
+            for (m in group) {
+                val key = "${m.studentId}_${m.subjectName.trim().lowercase()}"
+                val existing = existingByKey[key]
+                val resolvedId = if (m.id > 0L) m.id else (existing?.id ?: 0L)
+                val resolvedUuid = m.uuid.ifBlank { existing?.uuid.orEmpty() }
+                    .ifBlank { java.util.UUID.randomUUID().toString() }
+                resolvedMarks.add(
+                    m.copy(
+                        id = resolvedId,
+                        uuid = resolvedUuid,
+                        isDirty = true,
+                        updatedAt = now
+                    )
+                )
+            }
         }
-        marksDao.insertOrUpdateMarks(dirtyMarks)
-        triggerBackgroundSync()
+
+        if (resolvedMarks.isNotEmpty()) {
+            marksDao.insertOrUpdateMarks(resolvedMarks)
+            triggerBackgroundSync()
+        }
     }
 
     suspend fun forceResyncAllMarks() {

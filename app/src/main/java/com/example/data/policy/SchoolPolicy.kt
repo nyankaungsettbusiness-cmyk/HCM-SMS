@@ -80,6 +80,7 @@ sealed class GradeSubjectPolicy {
         override val grade: String,
         override val studentStream: String
     ) : GradeSubjectPolicy() {
+        val isAllStreams: Boolean = studentStream.trim().uppercase().let { it == "ALL" || it.contains("ALL STREAM") }
         val streamType: StreamType = StreamType.from(studentStream)
 
         override fun getSubjects(): List<SubjectEntity> {
@@ -90,6 +91,22 @@ sealed class GradeSubjectPolicy {
                 SubjectEntity(name = "Physics", category = SubjectCategory.ACADEMIC, educationLevel = EducationLevel.HIGH_SCHOOL),
                 SubjectEntity(name = "Chemistry", category = SubjectCategory.ACADEMIC, educationLevel = EducationLevel.HIGH_SCHOOL)
             )
+            if (isAllStreams) {
+                return common + listOf(
+                    SubjectEntity(
+                        name = "Biology",
+                        category = SubjectCategory.ACADEMIC,
+                        educationLevel = EducationLevel.HIGH_SCHOOL,
+                        subTrack = StreamType.STEAMS_1.code
+                    ),
+                    SubjectEntity(
+                        name = "Economics",
+                        category = SubjectCategory.ACADEMIC,
+                        educationLevel = EducationLevel.HIGH_SCHOOL,
+                        subTrack = StreamType.STEAMS_2.code
+                    )
+                )
+            }
             return when (streamType) {
                 StreamType.STEAMS_1 -> common + SubjectEntity(
                     name = "Biology",
@@ -183,6 +200,9 @@ object SchoolPolicy {
         }
 
         if (policy is GradeSubjectPolicy.HighSchool) {
+            if (policy.isAllStreams) {
+                return baseList.distinctBy { it.name.trim().lowercase() }
+            }
             val result = baseList.filter { subj ->
                 val nameUpper = subj.name.uppercase()
                 if (policy.streamType == StreamType.STEAMS_1) {

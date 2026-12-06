@@ -55,6 +55,8 @@ fun MarksEntryScreen(
     val availableAssessments by marksViewModel.availableAssessments.collectAsState()
     val displayedRows by marksViewModel.displayedRows.collectAsState()
     val searchQuery by marksViewModel.searchQuery.collectAsState()
+    val isSaving by marksViewModel.isSaving.collectAsState()
+    val pendingDraftCount by marksViewModel.pendingDraftCount.collectAsState()
 
     val currentBlueprint by marksViewModel.currentBlueprint.collectAsState()
     val isQuestionBreakdownMode by marksViewModel.isQuestionBreakdownMode.collectAsState()
@@ -107,9 +109,17 @@ fun MarksEntryScreen(
     // Options for dropdowns
     val academicYears = if (availableAcademicYears.isNotEmpty()) (availableAcademicYears + academicYear).filter { it.isNotBlank() }.distinct() else listOf(academicYear).filter { it.isNotBlank() }
     val grades = if (dbGrades.isNotEmpty()) dbGrades.map { it.gradeName } else SchoolPolicy.VALID_GRADES
-    val streams = SchoolPolicy.VALID_STREAMS
-    val classes = listOf("All Classes") + (if (dbClasses.isNotEmpty()) dbClasses.map { "Class ${it.className}" }.distinct() else listOf("Class A", "Class B", "Class C"))
-    val subjects = if (availableSubjects.isNotEmpty()) availableSubjects else SchoolPolicy.getDefaultSubjectNamesForGrade(selectedGrade, selectedStream)
+    val streams = listOf("ALL STREAMS") + SchoolPolicy.VALID_STREAMS
+    val classes = listOf("All Classes") + (if (dbClasses.isNotEmpty()) dbClasses.map { it.className.removePrefix("Class ").removePrefix("class ").trim() }.filter { it.isNotBlank() && it != "All" }.distinct() else listOf("A", "B", "C"))
+    val baseSubjects = if (availableSubjects.isNotEmpty()) availableSubjects else SchoolPolicy.getDefaultSubjectNamesForGrade(selectedGrade, selectedStream)
+    val asmSpecificSubject = selectedAssessment?.subjectName?.takeIf {
+        it.isNotBlank() && !it.equals("All Subjects", ignoreCase = true) && !it.equals("All", ignoreCase = true)
+    }
+    val subjects = if (asmSpecificSubject != null && baseSubjects.none { it.equals(asmSpecificSubject, ignoreCase = true) }) {
+        listOf(asmSpecificSubject) + baseSubjects
+    } else {
+        baseSubjects
+    }
 
     // Auto select first available assessment if none selected
     LaunchedEffect(availableAssessments) {
@@ -176,11 +186,14 @@ fun MarksEntryScreen(
                                 focusManager.clearFocus()
                                 snackbarMessage = "Marks returned to editable state."
                             } else {
+                                val hadDrafts = pendingDraftCount > 0
+                                marksViewModel.discardCurrentDrafts()
                                 marksViewModel.searchQuery.value = ""
                                 focusManager.clearFocus()
-                                snackbarMessage = "Marks entry reset."
+                                snackbarMessage = if (hadDrafts) "Unsaved edits discarded." else "Marks entry reset."
                             }
                         },
+                        enabled = !isSaving,
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 38.dp),
@@ -201,15 +214,13 @@ fun MarksEntryScreen(
                         onClick = {
                             focusManager.clearFocus()
                             marksViewModel.saveAllMarks(currentUser?.fullName ?: "Teacher") { success, msg ->
-                                if (success) {
+                                if (success && !msg.contains("Skipped", ignoreCase = true)) {
                                     isLocked = true
-                                    snackbarMessage = "Marks saved and locked from further editing."
-                                } else {
-                                    snackbarMessage = msg
                                 }
+                                snackbarMessage = msg
                             }
                         },
-                        enabled = !isLocked,
+                        enabled = !isLocked && !isSaving,
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 38.dp),
@@ -219,7 +230,7 @@ fun MarksEntryScreen(
                     ) {
                         Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Save", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text(if (isSaving) "Saving..." else "Save", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
 
                     // Submit Button
@@ -227,14 +238,13 @@ fun MarksEntryScreen(
                         onClick = {
                             focusManager.clearFocus()
                             marksViewModel.saveAllMarks(currentUser?.fullName ?: "Teacher") { success, msg ->
-                                if (success) {
+                                if (success && !msg.contains("Skipped", ignoreCase = true)) {
                                     isLocked = true
-                                    snackbarMessage = "Marks confirmed & submitted."
-                                } else {
-                                    snackbarMessage = msg
                                 }
+                                snackbarMessage = msg
                             }
                         },
+                        enabled = !isSaving,
                         modifier = Modifier
                             .weight(1f)
                             .defaultMinSize(minHeight = 38.dp),
@@ -271,10 +281,31 @@ fun MarksEntryScreen(
                     ) {
                         Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(16.dp))
                         Text(
-                            text = "Record saved and locked. Click 'Cancel / Edit' to modify again.",
+                            text = "Record saved and locked. Click 'Edit' to modify again.",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                }
+            } else if (pendingDraftCount > 0) {
+                Surface(
+                    color = Color(0xFFFFF3E0),
+                    border = BorderStroke(1.dp, Color(0xFFFFB74D)),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.EditNote, contentDescription = null, tint = Color(0xFFE65100), modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "မသိမ်းရသေးသော အမှတ်ပြင်ဆင်မှု ($pendingDraftCount ဦး) ရှိနေပါသည် — Save နှိပ်ပါ။",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFE65100)
                         )
                     }
                 }
@@ -682,20 +713,50 @@ private fun StudentMarkRowItem(
             modifier = Modifier.weight(if (hasBlueprint) 0.9f else 1.0f)
         )
 
-        // Student Name
-        Text(
-            text = row.studentName,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.weight(if (hasBlueprint) 1.8f else 2.0f)
-        )
+        // Student Name + Stream / Draft/Sync indicator
+        Column(modifier = Modifier.weight(if (hasBlueprint) 1.8f else 2.0f)) {
+            Text(
+                text = row.studentName,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val streamTag = when {
+                row.studentStream.contains("1") || row.studentStream.contains("BIO", ignoreCase = true) -> "S1"
+                row.studentStream.contains("2") || row.studentStream.contains("ECON", ignoreCase = true) -> "S2"
+                else -> ""
+            }
+            val syncTag = when {
+                row.errorMessage != null -> "Error"
+                row.isDraft -> "Unsaved"
+                row.existingId > 0L && row.isDirty -> "Pending Sync"
+                row.existingId > 0L -> "Saved"
+                else -> ""
+            }
+            if (streamTag.isNotEmpty() || syncTag.isNotEmpty()) {
+                Text(
+                    text = listOfNotNull(streamTag.takeIf { it.isNotEmpty() }, syncTag.takeIf { it.isNotEmpty() }).joinToString(" • "),
+                    fontSize = 10.sp,
+                    color = when {
+                        row.errorMessage != null -> MaterialTheme.colorScheme.error
+                        row.isDraft -> Color(0xFFE65100)
+                        row.isDirty -> Color(0xFF1565C0)
+                        else -> Color(0xFF2E7D32)
+                    },
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
 
-        // Mark (Editable Number Field)
-        Box(
+        // Mark (Editable Number Field + inline validation error)
+        Column(
             modifier = Modifier
                 .weight(if (hasBlueprint) 1.4f else 1.6f)
                 .padding(horizontal = 2.dp),
-            contentAlignment = Alignment.Center
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             BasicTextField(
                 value = row.obtainedText,
@@ -703,7 +764,7 @@ private fun StudentMarkRowItem(
                 enabled = !isLocked,
                 readOnly = isLocked,
                 singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
                 textStyle = TextStyle(
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
@@ -719,6 +780,8 @@ private fun StudentMarkRowItem(
                                 width = if (row.errorMessage != null) 1.5.dp else 1.dp,
                                 color = if (row.errorMessage != null) {
                                     MaterialTheme.colorScheme.error
+                                } else if (row.isDraft) {
+                                    Color(0xFFFB8C00)
                                 } else if (isLocked) {
                                     MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                                 } else {
@@ -729,6 +792,8 @@ private fun StudentMarkRowItem(
                             .background(
                                 color = if (row.errorMessage != null) {
                                     MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.1f)
+                                } else if (row.isDraft) {
+                                    Color(0xFFFFF8E1)
                                 } else if (isLocked) {
                                     MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
                                 } else {
@@ -741,8 +806,8 @@ private fun StudentMarkRowItem(
                     ) {
                         if (row.obtainedText.isEmpty()) {
                             Text(
-                                text = "0",
-                                fontSize = 14.sp,
+                                text = "--",
+                                fontSize = 13.sp,
                                 color = Color.LightGray,
                                 textAlign = TextAlign.Center
                             )
@@ -751,6 +816,16 @@ private fun StudentMarkRowItem(
                     }
                 }
             )
+            row.errorMessage?.let { err ->
+                Text(
+                    text = err,
+                    fontSize = 9.sp,
+                    color = MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
         // Result (Auto: Distinction / Pass / Fail)
@@ -867,6 +942,11 @@ private fun QuestionBreakdownEntryDialog(
     }.toMap()
 
     val totalScore = parsedScores.values.sum()
+    val hasAnyQuestionError = questions.any { q ->
+        val t = markInputs[q.qNo] ?: ""
+        val num = t.toDoubleOrNull()
+        t.isNotBlank() && (num == null || num < 0 || num > q.maxMark)
+    }
     val isPassed = totalScore >= student.passMark
     val isDistinction = totalScore >= student.distinctionMark
 
@@ -1009,12 +1089,12 @@ private fun QuestionBreakdownEntryDialog(
                 ) {
                     TextButton(
                         onClick = {
-                            if (hasPrev) {
+                            if (hasPrev && !hasAnyQuestionError) {
                                 onSave(parsedScores)
                                 onNavigateStudent(allStudents[currentIndex - 1])
                             }
                         },
-                        enabled = hasPrev,
+                        enabled = hasPrev && !hasAnyQuestionError,
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "Previous", modifier = Modifier.size(14.dp))
@@ -1030,12 +1110,12 @@ private fun QuestionBreakdownEntryDialog(
 
                     TextButton(
                         onClick = {
-                            if (hasNext) {
+                            if (hasNext && !hasAnyQuestionError) {
                                 onSave(parsedScores)
                                 onNavigateStudent(allStudents[currentIndex + 1])
                             }
                         },
-                        enabled = hasNext,
+                        enabled = hasNext && !hasAnyQuestionError,
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text("နောက်ကျောင်းသား", fontSize = 11.sp)
@@ -1048,7 +1128,7 @@ private fun QuestionBreakdownEntryDialog(
         confirmButton = {
             Button(
                 onClick = { onSave(parsedScores) },
-                enabled = !isLocked
+                enabled = !isLocked && !hasAnyQuestionError
             ) {
                 Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(4.dp))

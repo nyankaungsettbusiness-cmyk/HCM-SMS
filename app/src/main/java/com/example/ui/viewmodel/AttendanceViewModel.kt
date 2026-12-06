@@ -28,7 +28,10 @@ data class StudentAttendanceUiItem(
     val existingRecordId: Long = 0L,
     val existingUuid: String = "",
     val recordedBy: String = "",
-    val lastRecordedTime: String = ""
+    val lastRecordedTime: String = "",
+    val isSavedInDb: Boolean = false,
+    val isEdited: Boolean = false,
+    val isDirty: Boolean = false
 )
 
 class AttendanceViewModel(
@@ -77,6 +80,9 @@ class AttendanceViewModel(
 
     private val _monthlyEdits = MutableStateFlow<Map<Long, MonthlyStudentAttendanceInput>>(emptyMap())
     val monthlyEdits: StateFlow<Map<Long, MonthlyStudentAttendanceInput>> = _monthlyEdits.asStateFlow()
+
+    private val _monthlyResetToken = MutableStateFlow(0)
+    val monthlyResetToken: StateFlow<Int> = _monthlyResetToken.asStateFlow()
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -135,9 +141,10 @@ class AttendanceViewModel(
             val matchesGrade = normGrade.equals(grade.trim(), ignoreCase = true) ||
                     (grade.trim().equals("KG", ignoreCase = true) && (normGrade.contains("KG", ignoreCase = true) || normGrade.contains("Kindergarten", ignoreCase = true)))
 
-            val matchesClass = clazz == "All" || clazz == "All Classes" || clazz.isBlank() ||
-                    student.className.equals(clazz, ignoreCase = true) ||
-                    (clazz == "A" && (student.className.isBlank() || student.className.equals("None", ignoreCase = true) || student.className == "-"))
+            val normFilterClass = clazz.removePrefix("Class ").removePrefix("class ").trim()
+            val matchesClass = normFilterClass.equals("All", ignoreCase = true) || normFilterClass.equals("All Classes", ignoreCase = true) || normFilterClass.isBlank() ||
+                    student.className.trim().equals(normFilterClass, ignoreCase = true) ||
+                    (normFilterClass.equals("A", ignoreCase = true) && (student.className.isBlank() || student.className.equals("None", ignoreCase = true) || student.className.trim() == "-"))
 
             matchesGrade && matchesClass
         }.sortedBy { it.rollNumber }
@@ -174,6 +181,18 @@ class AttendanceViewModel(
         )
 
     // Combined UI list of students with attendance status
+    val hasSavedRecordsForSession: StateFlow<Boolean> = savedSessionRecords
+        .map { it.isNotEmpty() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val dailyUnsavedEditCount: StateFlow<Int> = _editedStatusMap
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val monthlyUnsavedEditCount: StateFlow<Int> = _monthlyEdits
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
     val attendanceUiList: StateFlow<List<StudentAttendanceUiItem>> = combine(
         studentsInClass,
         savedSessionRecords,
@@ -191,7 +210,8 @@ class AttendanceViewModel(
             }
             .map { student ->
                 val savedRec = recordMap[student.id]
-                val status = edits[student.id] ?: savedRec?.status ?: AttendanceStatus.PRESENT
+                val editedStatus = edits[student.id]
+                val status = editedStatus ?: savedRec?.status ?: AttendanceStatus.PRESENT
                 val lastTime = savedRec?.let {
                     SimpleDateFormat("HH:mm", Locale.US).format(Date(it.recordedDateTime))
                 } ?: ""
@@ -202,7 +222,10 @@ class AttendanceViewModel(
                     existingRecordId = savedRec?.id ?: 0L,
                     existingUuid = savedRec?.uuid ?: "",
                     recordedBy = savedRec?.recordedBy ?: "",
-                    lastRecordedTime = lastTime
+                    lastRecordedTime = lastTime,
+                    isSavedInDb = savedRec != null,
+                    isEdited = editedStatus != null,
+                    isDirty = savedRec?.isDirty == true
                 )
             }
     }.stateIn(
@@ -252,23 +275,17 @@ class AttendanceViewModel(
         initialValue = emptyList()
     )
 
-    // Combined UI list for Monthly Summary
-    val monthlyUiList: StateFlow<List<MonthlyStudentAttendanceInput>> = combine(
+    // Full unfiltered Monthly Summary list for current Grade/Class/Month (NEVER filtered by searchQuery when saving)
+    private val allMonthlyRecordsList: StateFlow<List<MonthlyStudentAttendanceInput>> = combine(
         studentsInClass,
         monthlyRecordsForClass,
         _monthlyEdits,
-        _monthlySchoolDays,
-        _searchQuery
-    ) { students, records, edits, schoolDays, query ->
+        _monthlySchoolDays
+    ) { students, records, edits, schoolDays ->
         val recordsByStudent = records.groupBy { it.studentId }
         val dSchoolDays = schoolDays.toDouble()
 
-        students.filter { student ->
-            if (query.isBlank()) true
-            else student.name.contains(query, ignoreCase = true) ||
-                    student.studentCode.contains(query, ignoreCase = true) ||
-                    student.rollNumber.toString().contains(query)
-        }.map { student ->
+        students.map { student ->
             val edited = edits[student.id]
             if (edited != null) {
                 edited
@@ -312,6 +329,30 @@ class AttendanceViewModel(
         initialValue = emptyList()
     )
 
+    // Combined UI list for Monthly Summary (filtered by searchQuery for display only)
+    val monthlyUiList: StateFlow<List<MonthlyStudentAttendanceInput>> = combine(
+        allMonthlyRecordsList,
+        _searchQuery
+    ) { allItems, query ->
+        if (query.isBlank()) allItems
+        else {
+            val studentRollMap = studentsInClass.value.associate { it.id to it.rollNumber }
+            allItems.filter { item ->
+                item.studentName.contains(query, ignoreCase = true) ||
+                    item.studentCode.contains(query, ignoreCase = true) ||
+                    (studentRollMap[item.studentId]?.toString()?.contains(query) == true)
+            }
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val savedMonthlyStudentIds: StateFlow<Set<Long>> = monthlyRecordsForClass
+        .map { recs -> recs.map { it.studentId }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
     init {
         viewModelScope.launch {
             monthlyRecordsForClass.collect { records ->
@@ -345,6 +386,8 @@ class AttendanceViewModel(
     fun setAcademicYear(year: String) {
         _academicYear.value = year
         _editedStatusMap.value = emptyMap()
+        _monthlyEdits.value = emptyMap()
+        _monthlyResetToken.value += 1
     }
 
     fun setSelectedDate(date: String) {
@@ -355,16 +398,29 @@ class AttendanceViewModel(
     fun setSelectedGrade(grade: String) {
         _selectedGrade.value = grade
         _editedStatusMap.value = emptyMap()
+        _monthlyEdits.value = emptyMap()
+        _monthlyResetToken.value += 1
     }
 
     fun setSelectedClass(clazz: String) {
         _selectedClass.value = clazz
         _editedStatusMap.value = emptyMap()
+        _monthlyEdits.value = emptyMap()
+        _monthlyResetToken.value += 1
     }
 
     fun setSelectedSession(session: AttendanceSession) {
         _selectedSession.value = session
         _editedStatusMap.value = emptyMap()
+    }
+
+    fun discardDailyEdits() {
+        _editedStatusMap.value = emptyMap()
+    }
+
+    fun discardMonthlyEdits() {
+        _monthlyEdits.value = emptyMap()
+        _monthlyResetToken.value += 1
     }
 
     fun setSearchQuery(query: String) {
@@ -405,59 +461,74 @@ class AttendanceViewModel(
         }
     }
 
-    fun saveAttendance(recordedBy: String) {
+    fun saveAttendance(
+        recordedBy: String,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
         val students = studentsInClass.value
         if (students.isEmpty()) {
-            _statusMessage.value = "No students in selected class to save attendance."
+            val msg = "No students in selected class to save attendance."
+            _statusMessage.value = msg
+            onComplete(false, msg)
             return
         }
+        if (_isSaving.value) return
 
         viewModelScope.launch {
             _isSaving.value = true
-            val yr = _academicYear.value
-            val dt = _selectedDate.value
-            val sess = _selectedSession.value
-            val gr = _selectedGrade.value
-            val cl = _selectedClass.value
-            val edits = _editedStatusMap.value
-            val savedRecordsMap = savedSessionRecords.value.associateBy { it.studentId }
+            try {
+                val yr = _academicYear.value
+                val dt = _selectedDate.value
+                val sess = _selectedSession.value
+                val gr = _selectedGrade.value
+                val cl = _selectedClass.value
+                val edits = _editedStatusMap.value
+                val savedRecordsMap = savedSessionRecords.value.associateBy { it.studentId }
 
-            val recordsToSave = students.map { student ->
-                val existingRec = savedRecordsMap[student.id]
-                val status = edits[student.id] ?: existingRec?.status ?: AttendanceStatus.PRESENT
-                val existingId = existingRec?.id ?: 0L
-                val stableUuid = existingRec?.uuid?.ifBlank { java.util.UUID.randomUUID().toString() }
-                    ?: java.util.UUID.randomUUID().toString()
-                val studentClass = if (student.className.isNotBlank() && student.className != "All") {
-                    student.className
-                } else if (cl != "All") {
-                    cl
-                } else {
-                    "A"
+                val recordsToSave = students.map { student ->
+                    val existingRec = savedRecordsMap[student.id]
+                    val status = edits[student.id] ?: existingRec?.status ?: AttendanceStatus.PRESENT
+                    val existingId = existingRec?.id ?: 0L
+                    val stableUuid = existingRec?.uuid?.ifBlank { java.util.UUID.randomUUID().toString() }
+                        ?: java.util.UUID.randomUUID().toString()
+                    val studentClass = if (student.className.isNotBlank() && student.className != "All") {
+                        student.className.removePrefix("Class ").removePrefix("class ").trim().ifBlank { "A" }
+                    } else if (cl != "All") {
+                        cl.removePrefix("Class ").removePrefix("class ").trim().ifBlank { "A" }
+                    } else {
+                        "A"
+                    }
+
+                    AttendanceRecordEntity(
+                        id = existingId,
+                        academicYear = yr,
+                        date = dt,
+                        session = sess,
+                        studentId = student.id,
+                        studentCode = student.studentCode,
+                        studentName = student.name,
+                        grade = gr,
+                        className = studentClass,
+                        status = status,
+                        recordedBy = recordedBy.ifEmpty { "Teacher" },
+                        recordedDateTime = System.currentTimeMillis(),
+                        uuid = stableUuid,
+                        isDeleted = false
+                    )
                 }
 
-                AttendanceRecordEntity(
-                    id = existingId,
-                    academicYear = yr,
-                    date = dt,
-                    session = sess,
-                    studentId = student.id,
-                    studentCode = student.studentCode,
-                    studentName = student.name,
-                    grade = gr,
-                    className = studentClass,
-                    status = status,
-                    recordedBy = recordedBy.ifEmpty { "Teacher" },
-                    recordedDateTime = System.currentTimeMillis(),
-                    uuid = stableUuid,
-                    isDeleted = false
-                )
+                attendanceRepository.saveAttendanceRecords(recordsToSave)
+                _editedStatusMap.value = emptyMap()
+                val msg = "Successfully saved attendance for ${recordsToSave.size} students!"
+                _statusMessage.value = msg
+                onComplete(true, msg)
+            } catch (e: Exception) {
+                val msg = "Failed to save attendance: ${e.message ?: "Unknown error"}"
+                _statusMessage.value = msg
+                onComplete(false, msg)
+            } finally {
+                _isSaving.value = false
             }
-
-            attendanceRepository.saveAttendanceRecords(recordsToSave)
-            _editedStatusMap.value = emptyMap()
-            _isSaving.value = false
-            _statusMessage.value = "Successfully saved attendance for ${recordsToSave.size} students!"
         }
     }
 
@@ -475,6 +546,7 @@ class AttendanceViewModel(
         _monthlyEdits.value = emptyMap()
         val days = _monthSchoolDaysMap.value[month] ?: 20
         _monthlySchoolDays.value = days
+        _monthlyResetToken.value += 1
     }
 
     fun setMonthlySchoolDays(days: Int) {
@@ -494,19 +566,24 @@ class AttendanceViewModel(
             )
         }
         _monthlyEdits.value = currentEdits
+        _monthlyResetToken.value += 1
     }
 
     fun updateMonthlyStudent(studentId: Long, present: Double, absent: Double, leave: Double) {
         val student = studentsInClass.value.find { it.id == studentId } ?: return
+        val maxDays = _monthlySchoolDays.value.toDouble().coerceAtLeast(1.0)
+        val safePresent = present.coerceIn(0.0, maxDays)
+        val safeLeave = leave.coerceIn(0.0, (maxDays - safePresent).coerceAtLeast(0.0))
+        val safeAbsent = absent.coerceIn(0.0, (maxDays - safePresent - safeLeave).coerceAtLeast(0.0))
         val currentEdits = _monthlyEdits.value.toMutableMap()
         currentEdits[studentId] = MonthlyStudentAttendanceInput(
             studentId = studentId,
             studentCode = student.studentCode,
             studentName = student.name,
-            totalDays = _monthlySchoolDays.value.toDouble(),
-            presentDays = present,
-            absentDays = absent,
-            leaveDays = leave
+            totalDays = maxDays,
+            presentDays = safePresent,
+            absentDays = safeAbsent,
+            leaveDays = safeLeave
         )
         _monthlyEdits.value = currentEdits
     }
@@ -526,38 +603,56 @@ class AttendanceViewModel(
             )
         }
         _monthlyEdits.value = edits
+        _monthlyResetToken.value += 1
         _statusMessage.value = "Set all ${students.size} students to full attendance ($schoolDays days)"
     }
 
-    fun saveMonthlyAttendance(recordedBy: String) {
-        val inputs = monthlyUiList.value
+    fun saveMonthlyAttendance(
+        recordedBy: String,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        // CRITICAL: Always save ALL students in the class (allMonthlyRecordsList), never search-filtered monthlyUiList
+        val inputs = allMonthlyRecordsList.value
         if (inputs.isEmpty()) {
-            _statusMessage.value = "No students in selected class to save monthly attendance."
+            val msg = "No students in selected class to save monthly attendance."
+            _statusMessage.value = msg
+            onComplete(false, msg)
             return
         }
+        if (_isSaving.value) return
 
         viewModelScope.launch {
             _isSaving.value = true
-            val yr = _academicYear.value
-            val gr = _selectedGrade.value
-            val cl = _selectedClass.value
-            val mo = _selectedMonth.value
-            val days = _monthlySchoolDays.value
+            try {
+                val yr = _academicYear.value
+                val gr = _selectedGrade.value
+                val cl = _selectedClass.value
+                val mo = _selectedMonth.value
+                val days = _monthlySchoolDays.value
 
-            attendanceRepository.saveMonthlyAttendanceSummary(
-                academicYear = yr,
-                grade = gr,
-                className = cl,
-                monthName = mo,
-                schoolDays = days,
-                inputs = inputs,
-                recordedBy = recordedBy.ifEmpty { "Teacher" }
-            )
+                attendanceRepository.saveMonthlyAttendanceSummary(
+                    academicYear = yr,
+                    grade = gr,
+                    className = cl,
+                    monthName = mo,
+                    schoolDays = days,
+                    inputs = inputs,
+                    recordedBy = recordedBy.ifEmpty { "Teacher" }
+                )
 
-            _monthSchoolDaysMap.value = _monthSchoolDaysMap.value + (mo to days)
-            _monthlyEdits.value = emptyMap()
-            _isSaving.value = false
-            _statusMessage.value = "Successfully saved monthly attendance for $gr-$cl ($mo) for ${inputs.size} students!"
+                _monthSchoolDaysMap.value = _monthSchoolDaysMap.value + (mo to days)
+                _monthlyEdits.value = emptyMap()
+                _monthlyResetToken.value += 1
+                val msg = "Successfully saved monthly attendance for $gr-$cl ($mo) for ${inputs.size} students!"
+                _statusMessage.value = msg
+                onComplete(true, msg)
+            } catch (e: Exception) {
+                val msg = "Failed to save monthly attendance: ${e.message ?: "Unknown error"}"
+                _statusMessage.value = msg
+                onComplete(false, msg)
+            } finally {
+                _isSaving.value = false
+            }
         }
     }
 
