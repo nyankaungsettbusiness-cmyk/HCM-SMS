@@ -660,6 +660,33 @@ class AttendanceViewModel(
         _statusMessage.value = null
     }
 
+    fun triggerCloudSync(onComplete: (Boolean, String) -> Unit = { _, _ -> }) {
+        viewModelScope.launch {
+            try {
+                val res = com.example.data.sync.SyncManager.performSingleTableSyncWithResult(
+                    tableName = "attendance_records",
+                    forceImmediate = true
+                )
+                when (res) {
+                    is com.example.data.sync.SyncResult.Success -> {
+                        val msg = "Attendance Sync ပြီးစီးပါသည် (ပေးပို့: ${res.totalPushed}၊ ရရှိ: ${res.totalPulled})"
+                        _statusMessage.value = msg
+                        onComplete(true, msg)
+                    }
+                    is com.example.data.sync.SyncResult.Error -> {
+                        val msg = "Attendance Sync မအောင်မြင်ပါ: ${res.message}"
+                        _statusMessage.value = msg
+                        onComplete(false, msg)
+                    }
+                }
+            } catch (e: Exception) {
+                val msg = "Attendance Sync error: ${e.message ?: "Unknown error"}"
+                _statusMessage.value = msg
+                onComplete(false, msg)
+            }
+        }
+    }
+
     // Permission Check Helper
     fun canEditAttendance(currentUser: UserEntity?): Boolean {
         if (currentUser == null) return false

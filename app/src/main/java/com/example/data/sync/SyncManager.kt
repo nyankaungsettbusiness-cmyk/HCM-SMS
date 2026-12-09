@@ -496,32 +496,68 @@ object SyncManager {
                 return@withLock Pair(0, 0)
             }
 
+            _connectionMode.value = SupabaseConnectionMode.SYNCING
+            _syncState.value = SyncStatus.Syncing
             try {
                 Log.i(TAG, "⚡ Executing Targeted Single-Table Delta Sync for '$cleanTable'...")
                 val db = AppDatabase.getInstance(ctx)
                 val repository = SyncRepository(db)
 
-                val (pushed, pulled) = repository.syncSingleTable(cleanTable)
+                val counts = kotlinx.coroutines.withTimeoutOrNull(45_000L) {
+                    repository.syncSingleTable(cleanTable)
+                }
+
+                if (counts == null) {
+                    _syncState.value = SyncStatus.SyncFailed("Sync timed out for $cleanTable")
+                    return@withLock Pair(0, 0)
+                }
+
+                val (pushed, pulled) = counts
+                val err = repository.lastSyncErrorDetail
                 val doneTime = System.currentTimeMillis()
                 tableLastSyncTimes[cleanTable] = doneTime
                 if (pushed > 0) {
                     lastLocalPushTimes[cleanTable] = doneTime
                 }
-                _lastSyncTime.value = doneTime
-                _syncState.value = SyncStatus.Synced(_lastSyncTime.value)
-                _connectionMode.value = SupabaseConnectionMode.ONLINE
+                if (!err.isNullOrBlank()) {
+                    _syncState.value = SyncStatus.SyncFailed(err)
+                } else {
+                    _lastSyncTime.value = doneTime
+                    _syncState.value = SyncStatus.Synced(doneTime)
+                }
                 Pair(pushed, pulled)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Error in targeted delta sync for '$cleanTable': ${e.message}", e)
+                _syncState.value = SyncStatus.SyncFailed(e.message ?: "Sync error")
                 Pair(0, 0)
             } finally {
-                if (_connectionMode.value == SupabaseConnectionMode.SYNCING) {
-                    _connectionMode.value = if (_isNetworkAvailable.value) SupabaseConnectionMode.ONLINE else SupabaseConnectionMode.OFFLINE
+                _connectionMode.value = if (_isNetworkAvailable.value) SupabaseConnectionMode.ONLINE else SupabaseConnectionMode.OFFLINE
+                if (_syncState.value is SyncStatus.Syncing) {
+                    _syncState.value = SyncStatus.Synced(_lastSyncTime.value.takeIf { it > 0L } ?: System.currentTimeMillis())
                 }
                 refreshPendingChangesCount(ctx)
             }
+        }
+    }
+
+    suspend fun performSingleTableSyncWithResult(
+        tableName: String,
+        context: Context? = null,
+        forceImmediate: Boolean = true
+    ): SyncResult {
+        val ctx = context?.applicationContext ?: appContext
+            ?: return SyncResult.Error("Context not available for sync")
+        if (!_isNetworkAvailable.value || !SupabaseClientManager.isConfigured()) {
+            return SyncResult.Error("Offline: Network unavailable or Supabase not configured.")
+        }
+        val (pushed, pulled) = performSingleTableSync(tableName, ctx, forceImmediate)
+        val status = _syncState.value
+        return if (status is SyncStatus.SyncFailed) {
+            SyncResult.Error(status.reason)
+        } else {
+            SyncResult.Success(totalPushed = pushed, totalPulled = pulled)
         }
     }
 
@@ -600,7 +636,10 @@ object SyncManager {
             try {
                 val db = AppDatabase.getInstance(ctx)
                 val repository = SyncRepository(db)
-                val result = repository.uploadAllLocalDataAsMaster(onProgress)
+                val result = kotlinx.coroutines.withTimeoutOrNull(180_000L) {
+                    repository.uploadAllLocalDataAsMaster(onProgress)
+                } ?: SyncResult.Error("Master Push အချိန်ကျော်လွန်သွားပါသည် (Timeout 180s)။ Supabase Schema Setup ကို စစ်ဆေးပါ။")
+
                 when (result) {
                     is SyncResult.Success -> {
                         val doneTime = System.currentTimeMillis()
@@ -610,20 +649,24 @@ object SyncManager {
                             lastLocalPushTimes["attendance_records"] = doneTime
                         }
                         _syncState.value = SyncStatus.Synced(_lastSyncTime.value)
-                        _connectionMode.value = SupabaseConnectionMode.ONLINE
                     }
                     is SyncResult.Error -> {
                         _syncState.value = SyncStatus.SyncFailed(result.message)
-                        _connectionMode.value = if (_isNetworkAvailable.value) SupabaseConnectionMode.ONLINE else SupabaseConnectionMode.OFFLINE
                     }
                 }
-                refreshPendingChangesCount(ctx)
                 result
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 Log.e(TAG, "Exception in uploadAllLocalDataAsMaster: ${e.message}", e)
                 _syncState.value = SyncStatus.SyncFailed(e.message ?: "Unknown error")
-                refreshPendingChangesCount(ctx)
                 SyncResult.Error(e.message ?: "Unknown error")
+            } finally {
+                _connectionMode.value = if (_isNetworkAvailable.value) SupabaseConnectionMode.ONLINE else SupabaseConnectionMode.OFFLINE
+                if (_syncState.value is SyncStatus.Syncing) {
+                    _syncState.value = SyncStatus.Synced(_lastSyncTime.value.takeIf { it > 0L } ?: System.currentTimeMillis())
+                }
+                refreshPendingChangesCount(ctx)
             }
         }
     }

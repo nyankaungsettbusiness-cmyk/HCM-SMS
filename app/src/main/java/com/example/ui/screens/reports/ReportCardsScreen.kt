@@ -265,7 +265,7 @@ private fun ReportCardsScreenContent(
     }
 
     val availableMonths = remember {
-        listOf("June", "July", "August", "September", "October", "November", "December", "January", "February")
+        listOf("June", "July", "August", "September", "October", "November", "December", "January", "February", "March", "April", "May")
     }
 
     val availableYears = remember(availableAcademicYears, academicYear) {
@@ -422,21 +422,27 @@ private fun ReportCardsScreenContent(
             val currentStudent = selectedStudent
             val context = LocalContext.current
 
-            // Safely generate PDF file asynchronously on Dispatchers.IO
-            val pdfFileState = produceState<File?>(initialValue = null, key1 = data, key2 = visibilityTrigger) {
+            // Safely generate PDF file asynchronously on Dispatchers.IO without ever hanging indefinitely on error
+            var pdfRenderError by remember(data, visibilityTrigger) { mutableStateOf<String?>(null) }
+            var pdfRetryCounter by remember { mutableStateOf(0) }
+            val pdfFileState = produceState<File?>(initialValue = null, key1 = data, key2 = visibilityTrigger, key3 = pdfRetryCounter) {
+                value = null
                 if (data == null) {
-                    value = null
+                    pdfRenderError = null
                 } else {
-                    val file = withContext(Dispatchers.IO) {
+                    pdfRenderError = null
+                    val (file, err) = withContext(Dispatchers.IO) {
                         try {
-                            ReportCardGenerator(context).generateReportCardPdf(data)
+                            Pair(ReportCardGenerator(context).generateReportCardPdf(data), null)
                         } catch (e: Throwable) {
                             e.printStackTrace()
-                            null
+                            Pair(null, e.localizedMessage ?: e.javaClass.simpleName)
                         }
                     }
                     if (file != null) {
                         value = file
+                    } else {
+                        pdfRenderError = err ?: "Unable to render PDF report card."
                     }
                 }
             }
@@ -503,12 +509,32 @@ private fun ReportCardsScreenContent(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                        Text(
-                            text = "Rendering PDF report card for ${currentStudent.name}...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        if (pdfRenderError != null) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Text(
+                                text = "PDF Report Card ထုတ်မရပါ: $pdfRenderError",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                textAlign = TextAlign.Center
+                            )
+                            Button(onClick = { pdfRetryCounter++ }) {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Retry PDF")
+                            }
+                        } else {
+                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = "Rendering PDF report card for ${currentStudent.name}...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             } else {

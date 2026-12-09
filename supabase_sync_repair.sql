@@ -725,9 +725,16 @@ ALTER TABLE public.teacher_comments ADD COLUMN IF NOT EXISTS is_dirty BOOLEAN DE
 
 ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS uuid UUID DEFAULT gen_random_uuid();
 ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS student_id BIGINT DEFAULT 0;
-ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS date TEXT;
+ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS date TEXT DEFAULT '';
 ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'PRESENT';
 ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS remarks TEXT DEFAULT '';
+ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS value TEXT DEFAULT '';
+ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS academic_year TEXT DEFAULT '';
+ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS grade TEXT DEFAULT '';
+ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS class_name TEXT DEFAULT '';
+ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS session TEXT DEFAULT 'MORNING';
+ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS recorded_by TEXT DEFAULT 'Teacher';
+ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS recorded_date_time TIMESTAMPTZ DEFAULT NOW();
 ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT timezone('utc'::text, now());
 ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN DEFAULT false;
 ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS is_dirty BOOLEAN DEFAULT false;

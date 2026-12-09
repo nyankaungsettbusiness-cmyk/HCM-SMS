@@ -56,6 +56,26 @@ class SyncRepository(
         dbInstance = db
     )
 
+    @Volatile
+    var lastSyncErrorDetail: String? = null
+        private set
+
+    private fun isFatalSchemaOrAuthError(message: String?): Boolean {
+        if (message.isNullOrBlank()) return false
+        val lower = message.lowercase()
+        return lower.contains("pgrst204") ||
+            lower.contains("42p10") ||
+            lower.contains("42703") ||
+            lower.contains("schema cache") ||
+            lower.contains("does not exist") ||
+            lower.contains("no unique or exclusion constraint") ||
+            lower.contains("permission denied") ||
+            lower.contains("row-level security") ||
+            lower.contains("rls") ||
+            lower.contains("401") ||
+            lower.contains("403")
+    }
+
     companion object {
         private const val TAG = "SyncRepository"
         private val localToRemoteStudentIdCache = java.util.concurrent.ConcurrentHashMap<Long, Long>()
@@ -289,6 +309,7 @@ class SyncRepository(
             ?: return SyncResult.Error("Supabase client is not configured with valid URL/Key")
 
         return try {
+            lastSyncErrorDetail = null
             onProgress("စက်တွင်း Data များကို အတည်ပြုပြီး Cloud အတွက် ပြင်ဆင်နေပါသည်...")
             markAllRecordsDirty()
 
@@ -315,6 +336,14 @@ class SyncRepository(
             val (pStudents, _) = syncStudentsInternal(client)
             totalPushed += pTeachers + pStudents
 
+            // 3b. Prioritize Attendance right after Students so large mark/holistic batches never block attendance
+            onProgress("ကျောင်းခေါ်ချိန် စာရင်းများ Cloud သို့ ပို့နေသည်...")
+            val (pAttendance, _) = syncAttendanceInternal(client, pushOnly = true)
+            totalPushed += pAttendance
+            if (!lastSyncErrorDetail.isNullOrBlank()) {
+                return SyncResult.Error("Attendance Sync မအောင်မြင်ပါ: $lastSyncErrorDetail")
+            }
+
             // 4. Assessment Framework: Types, Exams, Policies, Periods, Assessments
             onProgress("စာမေးပွဲများနှင့် မူဝါဒများ Cloud သို့ ပို့နေသည်...")
             val (pTypes, _) = syncAssessmentTypesInternal(client)
@@ -339,16 +368,19 @@ class SyncRepository(
             val (pResults, _) = syncAssessmentResultsInternal(client, pushOnly = true)
             totalPushed += totalMarksPushed + pResults
 
-            // 6. Holistic & Well-being: Holistic, SGI, Comments, Attendance, Promotion
-            onProgress("Holistic စစ်ဆေးမှုနှင့် ခွင့်/ပျက် စာရင်းများ Cloud သို့ ပို့နေသည်...")
+            // 6. Holistic & Well-being: Holistic, SGI, Comments, Promotion
+            onProgress("Holistic စစ်ဆေးမှုနှင့် မှတ်ချက်များ Cloud သို့ ပို့နေသည်...")
             val (pHolCat, _) = syncHolisticCategoriesInternal(client)
             val (pHolRes, _) = syncHolisticResultsInternal(client, pushOnly = true)
             val (pSgiCat, _) = syncSgiCategoriesInternal(client)
             val (pSgiRes, _) = syncSgiResultsInternal(client)
             val (pComments, _) = syncTeacherCommentsInternal(client)
-            val (pAttendance, _) = syncAttendanceInternal(client, pushOnly = true)
             val (pPromotion, _) = syncPromotionHistoryInternal(client)
-            totalPushed += pHolCat + pHolRes + pSgiCat + pSgiRes + pComments + pAttendance + pPromotion
+            totalPushed += pHolCat + pHolRes + pSgiCat + pSgiRes + pComments + pPromotion
+
+            if (!lastSyncErrorDetail.isNullOrBlank()) {
+                return SyncResult.Error("တချို့ Data များ Cloud တင်မရပါ ($totalPushed ခု တက်ပြီး): $lastSyncErrorDetail")
+            }
 
             onProgress("Data အားလုံး Cloud ပေါ်သို့ အောင်မြင်စွာ Master အဖြစ် တင်ပို့ပြီးပါပြီ!")
             SyncResult.Success(
@@ -359,6 +391,8 @@ class SyncRepository(
                 totalPushed = totalPushed,
                 totalPulled = 0
             )
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Master upload error: ${e.message}", e)
             SyncResult.Error("Master Push အမှား: ${e.message ?: "Unknown error"}")
@@ -409,6 +443,7 @@ class SyncRepository(
         }
 
         return try {
+            lastSyncErrorDetail = null
             var totalPushed = 0
             var totalPulled = 0
 
@@ -464,45 +499,57 @@ class SyncRepository(
             val (pTeachers, lTeachers) = syncTeachersInternal(client)
             totalPushed += pTeachers; totalPulled += lTeachers
 
-            // 14. Assessments
+            // 14. Attendance Records (Prioritized immediately after Students so heavy marks/holistic tables cannot starve attendance)
+            val (pAttendance, lAttendance) = syncAttendanceInternal(client)
+            totalPushed += pAttendance; totalPulled += lAttendance
+
+            // 15. Assessments
             val (pAssessments, lAssessments) = syncAssessmentsInternal(client)
             totalPushed += pAssessments; totalPulled += lAssessments
 
-            // 15. Student Marks
+            // 16. Student Marks
             val (pMarks, lMarks) = syncStudentMarksInternal(client)
             totalPushed += pMarks; totalPulled += lMarks
 
-            // 16. Assessment Results
+            // 17. Assessment Results
             val (pResults, lResults) = syncAssessmentResultsInternal(client)
             totalPushed += pResults; totalPulled += lResults
 
-            // 17. Holistic Categories
+            // 18. Holistic Categories
             val (pHCategories, lHCategories) = syncHolisticCategoriesInternal(client)
             totalPushed += pHCategories; totalPulled += lHCategories
 
-            // 18. Holistic Results
+            // 19. Holistic Results
             val (pHResults, lHResults) = syncHolisticResultsInternal(client)
             totalPushed += pHResults; totalPulled += lHResults
 
-            // 19. SGI Categories
+            // 20. SGI Categories
             val (pSCategories, lSCategories) = syncSgiCategoriesInternal(client)
             totalPushed += pSCategories; totalPulled += lSCategories
 
-            // 20. SGI Results
+            // 21. SGI Results
             val (pSResults, lSResults) = syncSgiResultsInternal(client)
             totalPushed += pSResults; totalPulled += lSResults
 
-            // 21. Teacher Comments
+            // 22. Teacher Comments
             val (pComments, lComments) = syncTeacherCommentsInternal(client)
             totalPushed += pComments; totalPulled += lComments
-
-            // 22. Attendance Records
-            val (pAttendance, lAttendance) = syncAttendanceInternal(client)
-            totalPushed += pAttendance; totalPulled += lAttendance
 
             // 23. Promotion History
             val (pPromotion, lPromotion) = syncPromotionHistoryInternal(client)
             totalPushed += pPromotion; totalPulled += lPromotion
+
+            if (!lastSyncErrorDetail.isNullOrBlank()) {
+                val errMsg = lastSyncErrorDetail!!
+                SyncDiagnosticUtility.updateSyncState(
+                    phase = SyncPhase.ERROR,
+                    errorMessage = errMsg,
+                    pushedDelta = totalPushed,
+                    pulledDelta = totalPulled,
+                    details = errMsg
+                )
+                return SyncResult.Error(errMsg)
+            }
 
             Log.i(TAG, "Full sync complete. Total Pushed: $totalPushed, Total Pulled: $totalPulled")
             SyncDiagnosticUtility.updateSyncState(
@@ -571,6 +618,7 @@ class SyncRepository(
             return Pair(0, 0)
         }
         return try {
+            lastSyncErrorDetail = null
             when (tableName.trim().lowercase()) {
                 "students", "student" -> syncStudentsInternal(client)
                 "teachers", "teacher" -> syncTeachersInternal(client)
@@ -2307,7 +2355,13 @@ class SyncRepository(
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.e(TAG, "Batch upsert student_marks chunk failed: ${e.message}, falling back to single items")
+                    Log.e(TAG, "Batch upsert student_marks chunk failed: ${e.message}")
+                    if (isFatalSchemaOrAuthError(e.message)) {
+                        lastSyncErrorDetail = "student_marks schema/permission error: ${e.message}"
+                        chunkSynced.forEach { (id, _) -> failedIdsThisRun.add(id) }
+                        break
+                    }
+                    var consecutiveFailures = 0
                     for (i in chunk.indices) {
                         val dto = chunk[i]
                         val (id, uuid) = chunkSynced[i]
@@ -2316,13 +2370,23 @@ class SyncRepository(
                             dao.markStudentMarkSynced(id, uuid)
                             pushed++
                             chunkSuccess++
+                            consecutiveFailures = 0
                         } catch (ce: kotlinx.coroutines.CancellationException) {
                             throw ce
                         } catch (ex: Exception) {
                             Log.e(TAG, "Failed single student_mark push (id=$id): ${ex.message}")
                             failedIdsThisRun.add(id)
+                            consecutiveFailures++
+                            if (isFatalSchemaOrAuthError(ex.message) || consecutiveFailures >= 3) {
+                                lastSyncErrorDetail = "student_marks push error: ${ex.message}"
+                                for (rem in (i + 1) until chunkSynced.size) {
+                                    failedIdsThisRun.add(chunkSynced[rem].first)
+                                }
+                                break
+                            }
                         }
                     }
+                    if (!lastSyncErrorDetail.isNullOrBlank()) break
                 }
             }
 
@@ -3029,31 +3093,19 @@ class SyncRepository(
 
             val pushBatch = mutableListOf<AttendanceRecordPushDto>()
             val syncedPairs = mutableListOf<Pair<Long, String>>()
+            val deletedRecordIdsInBatch = mutableSetOf<Long>()
 
             for (item in unsynced) {
                 val assignedUuid = item.uuid.ifBlank { UUID.randomUUID().toString() }
 
-                // Handle soft-deleted local records cleanly: delete on Supabase then purge locally
-                if (item.isDeleted) {
-                    try {
-                        if (item.uuid.isNotBlank()) {
-                            client.from("attendance_records").delete { filter { eq("uuid", assignedUuid) } }
-                        }
-                        dao.deleteAttendanceRecordById(item.id)
-                        pushed++
-                    } catch (ce: kotlinx.coroutines.CancellationException) {
-                        throw ce
-                    } catch (ex: Exception) {
-                        Log.w(TAG, "Deferred soft-delete propagation for attendance_record (id=${item.id}): ${ex.message}")
-                        failedIdsThisRun.add(item.id)
-                    }
-                    continue
-                }
-
                 val localStudent = studentDao.getStudentById(item.studentId)
                 if (localStudent == null) {
-                    Log.w(TAG, "Skipping attendance_record push: local studentId ${item.studentId} not found")
-                    dao.markAttendanceRecordSynced(item.id, assignedUuid)
+                    if (item.isDeleted) {
+                        dao.deleteAttendanceRecordById(item.id)
+                    } else {
+                        Log.w(TAG, "Skipping attendance_record push: local studentId ${item.studentId} not found")
+                        dao.markAttendanceRecordSynced(item.id, assignedUuid)
+                    }
                     continue
                 }
 
@@ -3075,6 +3127,9 @@ class SyncRepository(
                 )
                 pushBatch.add(pushDto)
                 syncedPairs.add(Pair(updated.id, assignedUuid))
+                if (item.isDeleted) {
+                    deletedRecordIdsInBatch.add(updated.id)
+                }
             }
 
             if (pushBatch.isEmpty()) break
@@ -3088,34 +3143,58 @@ class SyncRepository(
                 try {
                     client.from("attendance_records").upsert(chunk, onConflict = "uuid")
                     chunkSynced.forEach { (id, uuid) ->
-                        dao.markAttendanceRecordSynced(id, uuid)
+                        if (id in deletedRecordIdsInBatch) {
+                            dao.deleteAttendanceRecordById(id)
+                        } else {
+                            dao.markAttendanceRecordSynced(id, uuid)
+                        }
                     }
                     pushed += chunk.size
                     chunkSuccess += chunk.size
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.e(TAG, "Batch upsert attendance_records chunk failed: ${e.message}, falling back to single items")
+                    Log.e(TAG, "Batch upsert attendance_records chunk failed: ${e.message}")
+                    if (isFatalSchemaOrAuthError(e.message)) {
+                        lastSyncErrorDetail = "Supabase attendance_records schema/index error: ${e.message}"
+                        chunkSynced.forEach { (id, _) -> failedIdsThisRun.add(id) }
+                        break
+                    }
+                    var consecutiveFailures = 0
                     for (i in chunk.indices) {
                         val dto = chunk[i]
                         val (id, uuid) = chunkSynced[i]
                         try {
                             client.from("attendance_records").upsert(dto, onConflict = "uuid")
-                            dao.markAttendanceRecordSynced(id, uuid)
+                            if (id in deletedRecordIdsInBatch) {
+                                dao.deleteAttendanceRecordById(id)
+                            } else {
+                                dao.markAttendanceRecordSynced(id, uuid)
+                            }
                             pushed++
                             chunkSuccess++
+                            consecutiveFailures = 0
                         } catch (ce: kotlinx.coroutines.CancellationException) {
                             throw ce
                         } catch (ex: Exception) {
                             Log.e(TAG, "Failed single attendance_record push (id=$id): ${ex.message}")
                             failedIdsThisRun.add(id)
+                            consecutiveFailures++
+                            if (isFatalSchemaOrAuthError(ex.message) || consecutiveFailures >= 3) {
+                                lastSyncErrorDetail = "attendance_records push error: ${ex.message}"
+                                for (rem in (i + 1) until chunkSynced.size) {
+                                    failedIdsThisRun.add(chunkSynced[rem].first)
+                                }
+                                break
+                            }
                         }
                     }
+                    if (!lastSyncErrorDetail.isNullOrBlank()) break
                 }
             }
 
-            if (chunkSuccess == 0 && syncedPairs.all { it.first in failedIdsThisRun }) {
-                Log.w(TAG, "No further attendance records can be pushed in this pass (${failedIdsThisRun.size} problematic items deferred).")
+            if (!lastSyncErrorDetail.isNullOrBlank() || (chunkSuccess == 0 && syncedPairs.all { it.first in failedIdsThisRun })) {
+                Log.w(TAG, "Stopping attendance push loop (fatal/deferred items=${failedIdsThisRun.size}, error=$lastSyncErrorDetail).")
                 break
             }
         }

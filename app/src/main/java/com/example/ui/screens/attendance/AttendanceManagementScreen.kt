@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Today
 import androidx.compose.material3.*
@@ -97,6 +98,7 @@ fun AttendanceManagementScreen(
     val focusManager = LocalFocusManager.current
     var snackbarMessage by remember { mutableStateOf<String?>(null) }
     var isLocked by remember { mutableStateOf(false) }
+    var isSyncingCloud by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectedGrade, selectedClass, selectedDate, selectedSession, academicYear) {
         isLocked = false
@@ -180,11 +182,36 @@ fun AttendanceManagementScreen(
                             }
                         }
 
-                        // BOTTOM BUTTONS: Save, Submit, Cancel
+                        // BOTTOM BUTTONS: Sync, Cancel/Edit, Save, Submit
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
+                            IconButton(
+                                onClick = {
+                                    if (!isSyncingCloud) {
+                                        isSyncingCloud = true
+                                        attendanceViewModel.triggerCloudSync { _, msg ->
+                                            isSyncingCloud = false
+                                            snackbarMessage = msg
+                                        }
+                                    }
+                                },
+                                enabled = !isSaving && !isSyncingCloud,
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                if (isSyncingCloud) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(
+                                        Icons.Default.Sync,
+                                        contentDescription = "Sync Attendance to Cloud",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+
                             // Cancel / Edit: Return to editable state or discard unsaved edits
                             OutlinedButton(
                                 onClick = {
@@ -298,8 +325,33 @@ fun AttendanceManagementScreen(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
+                            IconButton(
+                                onClick = {
+                                    if (!isSyncingCloud) {
+                                        isSyncingCloud = true
+                                        attendanceViewModel.triggerCloudSync { _, msg ->
+                                            isSyncingCloud = false
+                                            snackbarMessage = msg
+                                        }
+                                    }
+                                },
+                                enabled = !isSaving && !isSyncingCloud,
+                                modifier = Modifier.size(38.dp)
+                            ) {
+                                if (isSyncingCloud) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(
+                                        Icons.Default.Sync,
+                                        contentDescription = "Sync Attendance to Cloud",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+
                             OutlinedButton(
                                 onClick = {
                                     attendanceViewModel.markAllFullMonthly()

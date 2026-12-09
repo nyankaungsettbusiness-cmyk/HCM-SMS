@@ -28,7 +28,10 @@ BEGIN
     END LOOP;
 END $$;
 
--- 2. ADD ALL MISSING COLUMNS (Fix Error 42703 column "value" does not exist and ensure schema compatibility)
+-- 2. ADD ALL MISSING COLUMNS (Ensure full schema compatibility with AttendanceRecordPushDto)
+ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS uuid UUID DEFAULT gen_random_uuid();
+ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS student_id BIGINT DEFAULT 0;
+ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS date TEXT DEFAULT '';
 ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS value TEXT DEFAULT '';
 ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS remarks TEXT DEFAULT '';
 ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'PRESENT';
@@ -42,7 +45,7 @@ ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS updated_at TIMEST
 ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN DEFAULT false;
 ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS is_dirty BOOLEAN DEFAULT false;
 
--- 3. DROP BLOCKING CHECK & FOREIGN KEY CONSTRAINTS (Prevent sync failures if student id mapping differs)
+-- 3. DROP BLOCKING CHECK, NOT NULL & FOREIGN KEY CONSTRAINTS (Prevent sync failures if student id mapping differs)
 DO $$
 DECLARE
     r RECORD;
@@ -63,9 +66,34 @@ BEGIN
     END LOOP;
 END $$;
 
--- 4. ENSURE ROW LEVEL SECURITY & FULL ACCESS PERMISSIONS
-ALTER TABLE public.attendance_records ENABLE ROW LEVEL SECURITY;
+DO $$
+DECLARE
+    rec RECORD;
+BEGIN
+    FOR rec IN (
+        SELECT column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND table_name = 'attendance_records'
+          AND is_nullable = 'NO'
+          AND column_name NOT IN ('id')
+    ) LOOP
+        BEGIN
+            EXECUTE format('ALTER TABLE public.attendance_records ALTER COLUMN %I DROP NOT NULL;', rec.column_name);
+        EXCEPTION WHEN OTHERS THEN NULL;
+        END;
+    END LOOP;
+END $$;
+
+-- 4. ENSURE UNIQUE INDEX ON UUID FOR FAST ON_CONFLICT UPSERT
+CREATE UNIQUE INDEX IF NOT EXISTS attendance_records_uuid_idx ON public.attendance_records(uuid);
+
+-- 5. ENSURE ROW LEVEL SECURITY DISABLED / OPEN & FULL ACCESS PERMISSIONS
+ALTER TABLE public.attendance_records DISABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Allow anon and auth sync on attendance_records" ON public.attendance_records;
 CREATE POLICY "Allow anon and auth sync on attendance_records" ON public.attendance_records FOR ALL USING (true) WITH CHECK (true);
 
 GRANT ALL ON TABLE public.attendance_records TO anon, authenticated, service_role;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated, service_role;
+
+NOTIFY pgrst, 'reload schema';

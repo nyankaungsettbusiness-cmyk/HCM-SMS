@@ -2079,7 +2079,7 @@ fun BackupRestoreSection(
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        "1. Open your Supabase Dashboard for this project.\n2. Navigate to SQL Editor.\n3. Run the script 'supabase_migration_fix.sql' (located in the project root).\n4. This script safely adds all missing columns with 'IF NOT EXISTS' and configures Row Level Security (RLS) sync policies.",
+                        "1. Open your Supabase Dashboard for this project.\n2. Navigate to SQL Editor.\n3. Run 'supabase_fix_attendance_sync.sql' (or 'supabase_sync_repair.sql') located in the project root.\n4. This safely adds missing columns (including 'session' and 'uuid' unique index) and configures sync permissions + reloads PostgREST schema cache.",
                         fontSize = 12.sp,
                         lineHeight = 17.sp
                     )

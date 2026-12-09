@@ -45,7 +45,22 @@ class ReportViewModel(private val repository: ReportRepository) : ViewModel() {
     }
 
     val selectedGradeFilter = MutableStateFlow("All")
-    val selectedMonth = MutableStateFlow("July")
+    private val defaultCurrentMonthName: String = when (java.util.Calendar.getInstance().get(java.util.Calendar.MONTH)) {
+        java.util.Calendar.JANUARY -> "January"
+        java.util.Calendar.FEBRUARY -> "February"
+        java.util.Calendar.MARCH -> "March"
+        java.util.Calendar.APRIL -> "April"
+        java.util.Calendar.MAY -> "May"
+        java.util.Calendar.JUNE -> "June"
+        java.util.Calendar.JULY -> "July"
+        java.util.Calendar.AUGUST -> "August"
+        java.util.Calendar.SEPTEMBER -> "September"
+        java.util.Calendar.OCTOBER -> "October"
+        java.util.Calendar.NOVEMBER -> "November"
+        java.util.Calendar.DECEMBER -> "December"
+        else -> "July"
+    }
+    val selectedMonth = MutableStateFlow(defaultCurrentMonthName)
     val academicYear = MutableStateFlow("2026-2027")
 
     val students: StateFlow<List<StudentEntity>> = combine(

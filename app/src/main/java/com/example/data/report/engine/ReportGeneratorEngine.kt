@@ -35,11 +35,13 @@ object ReportGeneratorEngine {
     ): GeneratedReportCardData? {
 
         // Check if student has any records in assessments/marks, attendance, or HCM
-        val studentMarksForStudent = studentMarks.filter { it.studentId == student.id }
+        val studentMarksForStudent = studentMarks.filter { !it.isDeleted && it.studentId == student.id }
         val attendanceForStudent = attendanceRecords.filter {
-            it.studentId == student.id && (academicYear.isBlank() || it.academicYear.equals(academicYear, ignoreCase = true))
+            !it.isDeleted &&
+                it.studentId == student.id &&
+                (academicYear.isBlank() || it.academicYear.isBlank() || it.academicYear.equals(academicYear, ignoreCase = true))
         }
-        val holisticForStudent = holisticResults.filter { it.studentId == student.id }
+        val holisticForStudent = holisticResults.filter { !it.isDeleted && it.studentId == student.id }
 
         val hasAssessmentData = studentMarksForStudent.isNotEmpty()
         val hasAttendanceData = attendanceForStudent.isNotEmpty()
