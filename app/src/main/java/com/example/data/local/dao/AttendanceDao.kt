@@ -17,8 +17,17 @@ interface AttendanceDao {
     @Query("SELECT * FROM attendance_records WHERE isDirty = 1 LIMIT :limit")
     suspend fun getAttendanceRecordsForSync(limit: Int = 300): List<AttendanceRecordEntity>
 
+    @Query("SELECT * FROM attendance_records WHERE isDirty = 1 AND id > :afterId ORDER BY id ASC LIMIT :limit")
+    suspend fun getAttendanceRecordsForSyncAfter(afterId: Long, limit: Int = 500): List<AttendanceRecordEntity>
+
     @Query("SELECT COUNT(*) FROM attendance_records WHERE isDirty = 1")
     suspend fun getDirtyAttendanceCount(): Int
+
+    @Query("UPDATE attendance_records SET isDirty = 0 WHERE id IN (:ids)")
+    suspend fun markAttendanceRecordsBatchSynced(ids: List<Long>)
+
+    @Query("DELETE FROM attendance_records WHERE id IN (:ids)")
+    suspend fun deleteAttendanceRecordsByIds(ids: List<Long>)
 
     @Query("SELECT * FROM attendance_records WHERE academicYear = :academicYear AND date = :date AND session = :session AND grade = :grade")
     suspend fun getAttendanceForSessionDirect(

@@ -99,6 +99,12 @@ object SyncManager {
     private val _pendingChangesCount = MutableStateFlow<Int>(0)
     val pendingChangesCount: StateFlow<Int> = _pendingChangesCount.asStateFlow()
 
+    private val _pendingBreakdown = MutableStateFlow(PendingSyncBreakdown())
+    val pendingBreakdown: StateFlow<PendingSyncBreakdown> = _pendingBreakdown.asStateFlow()
+
+    private val _syncProgressText = MutableStateFlow<String?>(null)
+    val syncProgressText: StateFlow<String?> = _syncProgressText.asStateFlow()
+
     val diagnosticSyncState: StateFlow<SyncState> = SyncDiagnosticUtility.syncState
 
     fun init(context: Context) {
@@ -398,7 +404,10 @@ object SyncManager {
             val db = AppDatabase.getInstance(ctx)
             val repository = SyncRepository(db)
 
-            val dirtyCount = repository.countDirtyRecords() + db.syncOutboxDao().getPendingCount()
+            val outboxPending = db.syncOutboxDao().getPendingCount()
+            val breakdown = repository.getPendingSyncBreakdown(outboxPending)
+            _pendingBreakdown.value = breakdown
+            val dirtyCount = breakdown.total
             _pendingChangesCount.value = dirtyCount
 
             val now = System.currentTimeMillis()
@@ -413,14 +422,15 @@ object SyncManager {
             Log.i(TAG, "⚡ Executing Automatic Delta Sync (dirty=$dirtyCount)...")
 
             try {
-                // 90-second guard to guarantee sync has sufficient time on mobile networks
-                val result = kotlinx.coroutines.withTimeoutOrNull(90_000L) {
+                // Allow up to 5 minutes when large pending backlogs (e.g., 20k+ attendance rows) exist; 90s otherwise
+                val timeoutMs = if (dirtyCount > 500) 300_000L else 90_000L
+                val result = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
                     // 1. Flush Outbox first
                     processOutboxQueue(ctx)
 
                     // 2. Delta fetch only modified entities
                     repository.syncAllEntities()
-                } ?: SyncResult.Error("Sync timed out. Operating in offline cache.")
+                } ?: SyncResult.Error("Sync timed out after ${timeoutMs / 1000}s. Operating in offline cache.")
 
                 when (result) {
                     is SyncResult.Success -> {
@@ -503,7 +513,7 @@ object SyncManager {
                 val db = AppDatabase.getInstance(ctx)
                 val repository = SyncRepository(db)
 
-                val counts = kotlinx.coroutines.withTimeoutOrNull(45_000L) {
+                val counts = kotlinx.coroutines.withTimeoutOrNull(180_000L) {
                     repository.syncSingleTable(cleanTable)
                 }
 
@@ -603,13 +613,80 @@ object SyncManager {
             try {
                 val db = AppDatabase.getInstance(ctx)
                 val repository = SyncRepository(db)
-                val dirty = repository.countDirtyRecords() + db.syncOutboxDao().getPendingCount()
+                val outboxPending = db.syncOutboxDao().getPendingCount()
+                val breakdown = repository.getPendingSyncBreakdown(outboxPending)
+                _pendingBreakdown.value = breakdown
+                val dirty = breakdown.total
                 _pendingChangesCount.value = dirty
                 if (!_isNetworkAvailable.value && dirty > 0) {
                     _syncState.value = SyncStatus.OfflinePending(dirty)
                 }
             } catch (e: Exception) {
                 Log.d(TAG, "Could not count pending changes: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * Pushes ONLY tables that currently have pending dirty changes, updating progress & pending counts live chunk by chunk.
+     */
+    suspend fun pushPendingOnlyWithProgress(context: Context? = null): SyncResult {
+        val ctx = context?.applicationContext ?: appContext
+            ?: return SyncResult.Error("Context not available for sync")
+        appContext = ctx
+
+        if (!_isNetworkAvailable.value || !SupabaseClientManager.isConfigured()) {
+            return SyncResult.Error("Offline: အင်တာနက် ချိတ်ဆက်မှု မရှိပါ။")
+        }
+
+        return globalSyncMutex.withLock {
+            _syncState.value = SyncStatus.Syncing
+            _connectionMode.value = SupabaseConnectionMode.SYNCING
+            _syncProgressText.value = "Pending စာရင်းများ စစ်ဆေးနေပါသည်..."
+            try {
+                val db = AppDatabase.getInstance(ctx)
+                val repository = SyncRepository(db)
+                val result = kotlinx.coroutines.withTimeoutOrNull(300_000L) {
+                    processOutboxQueue(ctx)
+                    repository.pushAllPendingDataOnly(
+                        onProgress = { msg -> _syncProgressText.value = msg },
+                        onBatchDone = { _ ->
+                            val outboxPending = db.syncOutboxDao().getPendingCount()
+                            val bd = repository.getPendingSyncBreakdown(outboxPending)
+                            _pendingBreakdown.value = bd
+                            _pendingChangesCount.value = bd.total
+                        }
+                    )
+                } ?: SyncResult.Error("Pending Sync အချိန် ၅ မိနစ် ကျော်လွန်သွားပါသည်။ ကျန်ရှိသည်များကို ထပ်မံ Retry နှိပ်နိုင်ပါသည်။")
+
+                when (result) {
+                    is SyncResult.Success -> {
+                        val doneTime = System.currentTimeMillis()
+                        _lastSyncTime.value = doneTime
+                        if (result.totalPushed > 0) {
+                            lastLocalPushTimes["student_marks"] = doneTime
+                            lastLocalPushTimes["attendance_records"] = doneTime
+                        }
+                        _syncState.value = SyncStatus.Synced(doneTime)
+                    }
+                    is SyncResult.Error -> {
+                        _syncState.value = SyncStatus.SyncFailed(result.message)
+                    }
+                }
+                result
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val msg = e.message ?: "Pending Sync error"
+                _syncState.value = SyncStatus.SyncFailed(msg)
+                SyncResult.Error(msg, e)
+            } finally {
+                _syncProgressText.value = null
+                _connectionMode.value = if (_isNetworkAvailable.value) SupabaseConnectionMode.ONLINE else SupabaseConnectionMode.OFFLINE
+                if (_syncState.value is SyncStatus.Syncing) {
+                    _syncState.value = SyncStatus.Synced(_lastSyncTime.value.takeIf { it > 0L } ?: System.currentTimeMillis())
+                }
+                refreshPendingChangesCount(ctx)
             }
         }
     }

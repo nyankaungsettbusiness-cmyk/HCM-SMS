@@ -1335,6 +1335,10 @@ fun BackupRestoreSection(
     var masterPushProgressText by remember { mutableStateOf<String?>(null) }
     var showMasterPushConfirmDialog by remember { mutableStateOf(false) }
     val pendingChangesCount by com.example.data.sync.SyncManager.pendingChangesCount.collectAsState()
+    val pendingBreakdown by com.example.data.sync.SyncManager.pendingBreakdown.collectAsState()
+    val syncState by com.example.data.sync.SyncManager.syncState.collectAsState()
+    val syncProgressText by com.example.data.sync.SyncManager.syncProgressText.collectAsState()
+    var isRetryingPending by remember { mutableStateOf(false) }
 
     val backupFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -1719,30 +1723,89 @@ fun BackupRestoreSection(
                         }
                     }
 
+                    val failedStatus = syncState as? com.example.data.sync.SyncStatus.SyncFailed
+                    if (failedStatus != null && syncFeedbackMessage == null) {
+                        Surface(
+                            color = Color(0xFFFFEBEE),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Sync Error: ${failedStatus.reason}",
+                                fontSize = 11.sp,
+                                color = Color(0xFFC62828),
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
                     if (pendingChangesCount > 0) {
+                        Surface(
+                            color = Color(0xFFFFF3E0),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Pending Breakdown ($pendingChangesCount): Attendance=${pendingBreakdown.attendance}, Marks=${pendingBreakdown.marks}, Students=${pendingBreakdown.students}, Other=${pendingBreakdown.assessments + pendingBreakdown.results + pendingBreakdown.other + pendingBreakdown.outbox}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xFFE65100),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+
                         OutlinedButton(
                             onClick = {
-                                com.example.data.sync.SyncManager.triggerSyncAsync(context, forceImmediate = true)
-                                Toast.makeText(
-                                    context,
-                                    "Pending စာရင်း ($pendingChangesCount) ခုကို Cloud သို့ ပို့ဆောင်နေပါသည်...",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                if (isRetryingPending || isManualSyncing || isMasterPushing) return@OutlinedButton
+                                isRetryingPending = true
+                                syncFeedbackMessage = null
+                                coroutineScope.launch {
+                                    try {
+                                        val res = com.example.data.sync.SyncManager.pushPendingOnlyWithProgress(context)
+                                        when (res) {
+                                            is com.example.data.sync.SyncResult.Success -> {
+                                                syncFeedbackIsError = false
+                                                syncFeedbackMessage = "Pending Sync အောင်မြင်ပါသည် (ပေးပို့ပြီး: ${res.totalPushed} ခု)"
+                                                Toast.makeText(context, "Pending Sync ပြီးစီးပါသည် (${res.totalPushed})", Toast.LENGTH_SHORT).show()
+                                            }
+                                            is com.example.data.sync.SyncResult.Error -> {
+                                                syncFeedbackIsError = true
+                                                syncFeedbackMessage = res.message
+                                                Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+                                            }
+                                        }
+                                    } finally {
+                                        isRetryingPending = false
+                                    }
+                                }
                             },
+                            enabled = !isRetryingPending && !isManualSyncing && !isMasterPushing,
                             colors = ButtonDefaults.outlinedButtonColors(
                                 contentColor = MaterialTheme.colorScheme.primary
                             ),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "Retry Pending ($pendingChangesCount)",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (isRetryingPending) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    syncProgressText ?: "Pushing Pending ($pendingChangesCount)...",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            } else {
+                                Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "Retry Pending ($pendingChangesCount)",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }

@@ -37,11 +37,17 @@ interface MarksDao {
     @Query("SELECT * FROM student_marks WHERE isDirty = 1 LIMIT :limit")
     suspend fun getStudentMarksForSync(limit: Int = 300): List<StudentMarkEntity>
 
+    @Query("SELECT * FROM student_marks WHERE isDirty = 1 AND id > :afterId ORDER BY id ASC LIMIT :limit")
+    suspend fun getStudentMarksForSyncAfter(afterId: Long, limit: Int = 500): List<StudentMarkEntity>
+
     @Query("SELECT * FROM student_marks WHERE uuid = :uuid LIMIT 1")
     suspend fun getStudentMarkByUuid(uuid: String): StudentMarkEntity?
 
     @Query("UPDATE student_marks SET isDirty = 0, uuid = :uuid WHERE id = :id")
     suspend fun markStudentMarkSynced(id: Long, uuid: String)
+
+    @Query("UPDATE student_marks SET isDirty = 0 WHERE id IN (:ids)")
+    suspend fun markStudentMarksBatchSynced(ids: List<Long>)
 
     @Query("UPDATE student_marks SET isDirty = 1 WHERE isDeleted = 0")
     suspend fun markAllMarksDirty()

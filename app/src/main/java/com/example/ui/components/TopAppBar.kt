@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.entity.UserEntity
 import com.example.data.local.entity.UserRole
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -42,12 +43,15 @@ fun HcmTopAppBar(
 ) {
     var yearMenuExpanded by remember { mutableStateOf(false) }
     var showConnectionDialog by remember { mutableStateOf(false) }
+    val syncScope = rememberCoroutineScope()
 
     val connectionMode by com.example.data.sync.SyncManager.connectionMode.collectAsState()
     val isNetworkAvailable by com.example.data.sync.SyncManager.isNetworkAvailable.collectAsState()
     val lastSyncTime by com.example.data.sync.SyncManager.lastSyncTime.collectAsState()
     val syncState by com.example.data.sync.SyncManager.syncState.collectAsState()
     val pendingChangesCount by com.example.data.sync.SyncManager.pendingChangesCount.collectAsState()
+    val pendingBreakdown by com.example.data.sync.SyncManager.pendingBreakdown.collectAsState()
+    val syncProgressText by com.example.data.sync.SyncManager.syncProgressText.collectAsState()
     val isOffline = connectionMode == com.example.data.sync.SupabaseConnectionMode.OFFLINE || !isNetworkAvailable
 
     val isSuperAdmin = currentUser?.role == UserRole.SUPER_ADMIN
@@ -460,6 +464,47 @@ fun HcmTopAppBar(
                             fontWeight = FontWeight.Medium
                         )
                     }
+
+                    if (pendingChangesCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = Color(0xFFFFF3E0),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Pending ($pendingChangesCount): Attendance=${pendingBreakdown.attendance}, Marks=${pendingBreakdown.marks}, Students=${pendingBreakdown.students}, Other=${pendingBreakdown.assessments + pendingBreakdown.results + pendingBreakdown.other + pendingBreakdown.outbox}",
+                                fontSize = 11.sp,
+                                color = Color(0xFFE65100),
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    }
+
+                    if (!syncProgressText.isNullOrBlank()) {
+                        Text(
+                            text = syncProgressText!!,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    val failedState = syncState as? com.example.data.sync.SyncStatus.SyncFailed
+                    if (failedState != null) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = Color(0xFFFFEBEE),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Last Sync Error: ${failedState.reason}",
+                                fontSize = 11.sp,
+                                color = Color(0xFFC62828),
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -467,13 +512,30 @@ fun HcmTopAppBar(
                     if (pendingChangesCount > 0) {
                         OutlinedButton(
                             onClick = {
-                                com.example.data.sync.SyncManager.triggerSyncAsync(context, forceImmediate = true)
+                                showConnectionDialog = false
                                 android.widget.Toast.makeText(
                                     context,
                                     "Pending စာရင်း ($pendingChangesCount) ခုကို Cloud သို့ ပို့ဆောင်နေပါသည်...",
                                     android.widget.Toast.LENGTH_SHORT
                                 ).show()
-                                showConnectionDialog = false
+                                syncScope.launch {
+                                    when (val res = com.example.data.sync.SyncManager.pushPendingOnlyWithProgress(context)) {
+                                        is com.example.data.sync.SyncResult.Success -> {
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                "Pending Sync ပြီးစီးပါသည် (ပေးပို့: ${res.totalPushed} ခု)",
+                                                android.widget.Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                        is com.example.data.sync.SyncResult.Error -> {
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                "Pending Sync မအောင်မြင်ပါ: ${res.message}",
+                                                android.widget.Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    }
+                                }
                             },
                             colors = ButtonDefaults.outlinedButtonColors(
                                 contentColor = MaterialTheme.colorScheme.primary
