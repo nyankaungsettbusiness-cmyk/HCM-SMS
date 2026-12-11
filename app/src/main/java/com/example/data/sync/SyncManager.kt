@@ -419,17 +419,28 @@ object SyncManager {
 
             _syncState.value = SyncStatus.Syncing
             _connectionMode.value = SupabaseConnectionMode.SYNCING
+            _syncProgressText.value = if (dirtyCount > 0) {
+                "Cloud Sync စတင်နေပါသည် (Pending: $dirtyCount ခု)..."
+            } else {
+                "Cloud မှ နောက်ဆုံး Data များ စစ်ဆေးနေပါသည်..."
+            }
             Log.i(TAG, "⚡ Executing Automatic Delta Sync (dirty=$dirtyCount)...")
 
             try {
-                // Allow up to 5 minutes when large pending backlogs (e.g., 20k+ attendance rows) exist; 90s otherwise
-                val timeoutMs = if (dirtyCount > 500) 300_000L else 90_000L
+                // Allow generous timeouts on mobile networks when large pending backlogs exist
+                val timeoutMs = when {
+                    dirtyCount > 5000 -> 600_000L
+                    dirtyCount > 500 -> 300_000L
+                    else -> 90_000L
+                }
                 val result = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
                     // 1. Flush Outbox first
                     processOutboxQueue(ctx)
 
-                    // 2. Delta fetch only modified entities
-                    repository.syncAllEntities()
+                    // 2. Delta fetch & push modified entities with live table/batch progress
+                    repository.syncAllEntities { progressMsg ->
+                        _syncProgressText.value = progressMsg
+                    }
                 } ?: SyncResult.Error("Sync timed out after ${timeoutMs / 1000}s. Operating in offline cache.")
 
                 when (result) {
@@ -462,6 +473,7 @@ object SyncManager {
                 _syncState.value = SyncStatus.SyncFailed(e.message ?: "Sync error")
                 SyncResult.Error(e.message ?: "Sync error", e)
             } finally {
+                _syncProgressText.value = null
                 // Guarantee the sync indicator never stays in SYNCING state
                 if (_connectionMode.value == SupabaseConnectionMode.SYNCING) {
                     _connectionMode.value = if (_isNetworkAvailable.value) SupabaseConnectionMode.ONLINE else SupabaseConnectionMode.OFFLINE
@@ -508,17 +520,30 @@ object SyncManager {
 
             _connectionMode.value = SupabaseConnectionMode.SYNCING
             _syncState.value = SyncStatus.Syncing
+            _syncProgressText.value = "$cleanTable Cloud Sync လုပ်နေပါသည်..."
             try {
                 Log.i(TAG, "⚡ Executing Targeted Single-Table Delta Sync for '$cleanTable'...")
                 val db = AppDatabase.getInstance(ctx)
                 val repository = SyncRepository(db)
 
-                val counts = kotlinx.coroutines.withTimeoutOrNull(180_000L) {
-                    repository.syncSingleTable(cleanTable)
+                val singleTimeoutMs = if (cleanTable in setOf(
+                        "attendance_records", "attendance_record", "attendance",
+                        "student_marks", "student_mark", "marks"
+                    )
+                ) {
+                    420_000L
+                } else {
+                    180_000L
+                }
+
+                val counts = kotlinx.coroutines.withTimeoutOrNull(singleTimeoutMs) {
+                    repository.syncSingleTable(cleanTable) { progressMsg ->
+                        _syncProgressText.value = progressMsg
+                    }
                 }
 
                 if (counts == null) {
-                    _syncState.value = SyncStatus.SyncFailed("Sync timed out for $cleanTable")
+                    _syncState.value = SyncStatus.SyncFailed("Sync timed out (${singleTimeoutMs / 1000}s) for $cleanTable")
                     return@withLock Pair(0, 0)
                 }
 
@@ -543,6 +568,7 @@ object SyncManager {
                 _syncState.value = SyncStatus.SyncFailed(e.message ?: "Sync error")
                 Pair(0, 0)
             } finally {
+                _syncProgressText.value = null
                 _connectionMode.value = if (_isNetworkAvailable.value) SupabaseConnectionMode.ONLINE else SupabaseConnectionMode.OFFLINE
                 if (_syncState.value is SyncStatus.Syncing) {
                     _syncState.value = SyncStatus.Synced(_lastSyncTime.value.takeIf { it > 0L } ?: System.currentTimeMillis())
@@ -646,7 +672,12 @@ object SyncManager {
             try {
                 val db = AppDatabase.getInstance(ctx)
                 val repository = SyncRepository(db)
-                val result = kotlinx.coroutines.withTimeoutOrNull(300_000L) {
+                val outboxInit = db.syncOutboxDao().getPendingCount()
+                val initBreakdown = repository.getPendingSyncBreakdown(outboxInit)
+                _pendingBreakdown.value = initBreakdown
+                _pendingChangesCount.value = initBreakdown.total
+                val timeoutMs = if (initBreakdown.total > 2000) 600_000L else 300_000L
+                val result = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
                     processOutboxQueue(ctx)
                     repository.pushAllPendingDataOnly(
                         onProgress = { msg -> _syncProgressText.value = msg },
@@ -657,7 +688,7 @@ object SyncManager {
                             _pendingChangesCount.value = bd.total
                         }
                     )
-                } ?: SyncResult.Error("Pending Sync အချိန် ၅ မိနစ် ကျော်လွန်သွားပါသည်။ ကျန်ရှိသည်များကို ထပ်မံ Retry နှိပ်နိုင်ပါသည်။")
+                } ?: SyncResult.Error("Pending Sync အချိန် ${timeoutMs / 60_000} မိနစ် ကျော်လွန်သွားပါသည်။ ကျန်ရှိသည်များကို ထပ်မံ Retry နှိပ်နိုင်ပါသည်။")
 
                 when (result) {
                     is SyncResult.Success -> {
@@ -710,12 +741,16 @@ object SyncManager {
         return globalSyncMutex.withLock {
             _syncState.value = SyncStatus.Syncing
             _connectionMode.value = SupabaseConnectionMode.SYNCING
+            _syncProgressText.value = "Master Cloud Push ပြင်ဆင်နေပါသည်..."
             try {
                 val db = AppDatabase.getInstance(ctx)
                 val repository = SyncRepository(db)
-                val result = kotlinx.coroutines.withTimeoutOrNull(180_000L) {
-                    repository.uploadAllLocalDataAsMaster(onProgress)
-                } ?: SyncResult.Error("Master Push အချိန်ကျော်လွန်သွားပါသည် (Timeout 180s)။ Supabase Schema Setup ကို စစ်ဆေးပါ။")
+                val result = kotlinx.coroutines.withTimeoutOrNull(600_000L) {
+                    repository.uploadAllLocalDataAsMaster { msg ->
+                        _syncProgressText.value = msg
+                        onProgress(msg)
+                    }
+                } ?: SyncResult.Error("Master Push အချိန်ကျော်လွန်သွားပါသည် (Timeout 10m)။ ကျန်ရှိသည်များကို Retry Pending ဖြင့် ဆက်တင်နိုင်ပါသည်။")
 
                 when (result) {
                     is SyncResult.Success -> {
@@ -739,6 +774,7 @@ object SyncManager {
                 _syncState.value = SyncStatus.SyncFailed(e.message ?: "Unknown error")
                 SyncResult.Error(e.message ?: "Unknown error")
             } finally {
+                _syncProgressText.value = null
                 _connectionMode.value = if (_isNetworkAvailable.value) SupabaseConnectionMode.ONLINE else SupabaseConnectionMode.OFFLINE
                 if (_syncState.value is SyncStatus.Syncing) {
                     _syncState.value = SyncStatus.Synced(_lastSyncTime.value.takeIf { it > 0L } ?: System.currentTimeMillis())

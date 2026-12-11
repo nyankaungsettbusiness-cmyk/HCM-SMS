@@ -89,6 +89,22 @@ class SyncRepository(
             lower.contains("403")
     }
 
+    private fun isNetworkConnectionError(e: Exception): Boolean {
+        if (e is java.net.UnknownHostException ||
+            e is java.net.ConnectException ||
+            e is java.net.SocketTimeoutException ||
+            e is java.io.InterruptedIOException
+        ) {
+            return true
+        }
+        val msg = e.message?.lowercase().orEmpty()
+        return msg.contains("unable to resolve host") ||
+            msg.contains("failed to connect") ||
+            msg.contains("connection reset") ||
+            msg.contains("timed out") ||
+            msg.contains("timeout")
+    }
+
     companion object {
         private const val TAG = "SyncRepository"
         private val localToRemoteStudentIdCache = java.util.concurrent.ConcurrentHashMap<Long, Long>()
@@ -483,7 +499,15 @@ class SyncRepository(
 
             // 3b. Prioritize Attendance right after Students so large mark/holistic batches never block attendance
             onProgress("ကျောင်းခေါ်ချိန် စာရင်းများ Cloud သို့ ပို့နေသည်...")
-            val (pAttendance, _) = syncAttendanceInternal(client, pushOnly = true)
+            var attPushedSoFar = 0
+            val (pAttendance, _) = syncAttendanceInternal(
+                client = client,
+                pushOnly = true,
+                onBatchSynced = { delta ->
+                    attPushedSoFar += delta
+                    onProgress("ကျောင်းခေါ်ချိန် တင်ပို့ပြီး: $attPushedSoFar ခု...")
+                }
+            )
             totalPushed += pAttendance
             if (!lastSyncErrorDetail.isNullOrBlank()) {
                 return SyncResult.Error("Attendance Sync မအောင်မြင်ပါ: $lastSyncErrorDetail")
@@ -500,15 +524,18 @@ class SyncRepository(
 
             // 5. Academic Performance: Student Marks & Results
             var totalMarksPushed = 0
-            var pushPass = 0
-            while (pushPass < 20) {
-                pushPass++
-                val dirtyMarks = marksDao?.getDirtyMarksCount() ?: 0
-                if (dirtyMarks == 0) break
-                onProgress("အမှတ်များ Cloud သို့ တင်ပို့နေသည် (ကျန်ရှိ: $dirtyMarks ခု)...")
-                val (pMarks, _) = syncStudentMarksInternal(client, pushOnly = true)
-                totalMarksPushed += pMarks
-                if (pMarks <= 0) break
+            val initialDirtyMarks = marksDao?.getDirtyMarksCount() ?: 0
+            if (initialDirtyMarks > 0) {
+                onProgress("အမှတ်များ Cloud သို့ တင်ပို့နေသည် ($initialDirtyMarks ခု)...")
+                val (pMarks, _) = syncStudentMarksInternal(
+                    client = client,
+                    pushOnly = true,
+                    onBatchSynced = { delta ->
+                        totalMarksPushed += delta
+                        onProgress("အမှတ်များ တင်ပို့ပြီး: $totalMarksPushed / $initialDirtyMarks ခု...")
+                    }
+                )
+                totalMarksPushed = pMarks
             }
             val (pResults, _) = syncAssessmentResultsInternal(client, pushOnly = true)
             totalPushed += totalMarksPushed + pResults
@@ -578,7 +605,7 @@ class SyncRepository(
     /**
      * Perform comprehensive bidirectional sync for ALL entities in Room and Supabase.
      */
-    suspend fun syncAllEntities(): SyncResult {
+    suspend fun syncAllEntities(onProgress: suspend (String) -> Unit = {}): SyncResult {
         val client = SupabaseClientManager.getInstance()
             ?: return SyncResult.Error("Supabase client is not configured with valid URL/Key")
 
@@ -592,6 +619,7 @@ class SyncRepository(
             var totalPushed = 0
             var totalPulled = 0
 
+            onProgress("အခြေခံ Settings & Users စစ်ဆေးနေသည်...")
             // 1. Users
             val (pUsers, lUsers) = syncUsersInternal(client)
             totalPushed += pUsers; totalPulled += lUsers
@@ -636,6 +664,7 @@ class SyncRepository(
             val (pPeriods, lPeriods) = syncAssessmentPeriodsInternal(client)
             totalPushed += pPeriods; totalPulled += lPeriods
 
+            onProgress("ကျောင်းသား & ဆရာစာရင်း Sync လုပ်နေသည်...")
             // 12. Students
             val (pStudents, lStudents) = syncStudentsInternal(client)
             totalPushed += pStudents; totalPulled += lStudents
@@ -644,16 +673,32 @@ class SyncRepository(
             val (pTeachers, lTeachers) = syncTeachersInternal(client)
             totalPushed += pTeachers; totalPulled += lTeachers
 
+            onProgress("ကျောင်းခေါ်ချိန် Sync လုပ်နေသည်...")
+            var deltaAttPushed = 0
             // 14. Attendance Records (Prioritized immediately after Students so heavy marks/holistic tables cannot starve attendance)
-            val (pAttendance, lAttendance) = syncAttendanceInternal(client)
+            val (pAttendance, lAttendance) = syncAttendanceInternal(
+                client = client,
+                onBatchSynced = { delta ->
+                    deltaAttPushed += delta
+                    onProgress("ကျောင်းခေါ်ချိန် တင်ပို့ပြီး: $deltaAttPushed ခု...")
+                }
+            )
             totalPushed += pAttendance; totalPulled += lAttendance
 
+            onProgress("စာမေးပွဲ & အမှတ်စာရင်း Sync လုပ်နေသည်...")
             // 15. Assessments
             val (pAssessments, lAssessments) = syncAssessmentsInternal(client)
             totalPushed += pAssessments; totalPulled += lAssessments
 
             // 16. Student Marks
-            val (pMarks, lMarks) = syncStudentMarksInternal(client)
+            var deltaMarksPushed = 0
+            val (pMarks, lMarks) = syncStudentMarksInternal(
+                client = client,
+                onBatchSynced = { delta ->
+                    deltaMarksPushed += delta
+                    onProgress("အမှတ်စာရင်း တင်ပို့ပြီး: $deltaMarksPushed ခု...")
+                }
+            )
             totalPushed += pMarks; totalPulled += lMarks
 
             // 17. Assessment Results
@@ -756,7 +801,7 @@ class SyncRepository(
      * Executes a single, isolated push/pull operation strictly for the specified table.
      * Prevents pulling or locking unrelated tables, minimizing Supabase API calls.
      */
-    suspend fun syncSingleTable(tableName: String): Pair<Int, Int> {
+    suspend fun syncSingleTable(tableName: String, onProgress: suspend (String) -> Unit = {}): Pair<Int, Int> {
         val client = SupabaseClientManager.getInstance() ?: return Pair(0, 0)
         if (!isHostReachable(SupabaseClientManager.supabaseUrl)) {
             Log.d(TAG, "syncSingleTable($tableName): Supabase host unreachable. Operating offline.")
@@ -779,14 +824,26 @@ class SyncRepository(
                 "grading_policies", "grading_policy" -> syncGradingPoliciesInternal(client)
                 "assessment_periods", "assessment_period" -> syncAssessmentPeriodsInternal(client)
                 "assessments", "assessment" -> syncAssessmentsInternal(client)
-                "student_marks", "student_mark", "marks" -> syncStudentMarksInternal(client)
+                "student_marks", "student_mark", "marks" -> {
+                    var pushedMarks = 0
+                    syncStudentMarksInternal(client) { delta ->
+                        pushedMarks += delta
+                        onProgress("အမှတ်စာရင်း တင်ပို့ပြီး: $pushedMarks ခု...")
+                    }
+                }
                 "assessment_results", "assessment_result", "results" -> syncAssessmentResultsInternal(client)
                 "holistic_categories", "holistic_category" -> syncHolisticCategoriesInternal(client)
                 "holistic_results", "holistic_result" -> syncHolisticResultsInternal(client)
                 "sgi_categories", "sgi_category" -> syncSgiCategoriesInternal(client)
                 "sgi_results", "sgi_result" -> syncSgiResultsInternal(client)
                 "teacher_comments", "teacher_comment", "comments" -> syncTeacherCommentsInternal(client)
-                "attendance_records", "attendance_record", "attendance" -> syncAttendanceInternal(client)
+                "attendance_records", "attendance_record", "attendance" -> {
+                    var pushedAtt = 0
+                    syncAttendanceInternal(client) { delta ->
+                        pushedAtt += delta
+                        onProgress("ကျောင်းခေါ်ချိန် တင်ပို့ပြီး: $pushedAtt ခု...")
+                    }
+                }
                 "promotion_history", "promotion" -> syncPromotionHistoryInternal(client)
                 else -> {
                     Log.w(TAG, "syncSingleTable: Unknown table name '$tableName'")
@@ -2434,10 +2491,12 @@ class SyncRepository(
         val failedStudentIdsThisRun = mutableSetOf<Long>()
         val failedAssessmentIdsThisRun = mutableSetOf<Long>()
         var deferredCount = 0
+        var failedRowCount = 0
+        var firstRowError: String? = null
         var lastSeenId = 0L
 
         while (true) {
-            val unsynced = dao.getStudentMarksForSyncAfter(afterId = lastSeenId, limit = 500)
+            val unsynced = dao.getStudentMarksForSyncAfter(afterId = lastSeenId, limit = 250)
             if (unsynced.isEmpty()) break
             lastSeenId = unsynced.last().id
 
@@ -2509,7 +2568,15 @@ class SyncRepository(
             if (pushBatch.isEmpty()) continue
 
             try {
-                client.from("student_marks").upsert(pushBatch, onConflict = "uuid")
+                try {
+                    client.from("student_marks").upsert(pushBatch, onConflict = "uuid")
+                } catch (firstErr: kotlinx.coroutines.CancellationException) {
+                    throw firstErr
+                } catch (firstErr: Exception) {
+                    if (isFatalSchemaOrAuthError(firstErr.message)) throw firstErr
+                    kotlinx.coroutines.delay(500L)
+                    client.from("student_marks").upsert(pushBatch, onConflict = "uuid")
+                }
                 if (blankUuidPairs.isNotEmpty()) {
                     blankUuidPairs.forEach { (id, uuid) -> dao.markStudentMarkSynced(id, uuid) }
                 }
@@ -2527,7 +2594,7 @@ class SyncRepository(
                     lastSyncErrorDetail = "student_marks schema/permission error: ${e.message}"
                     break
                 }
-                var consecutiveFailures = 0
+                var consecutiveNetFailures = 0
                 for (i in pushBatch.indices) {
                     val dto = pushBatch[i]
                     val (id, uuid) = syncedPairs[i]
@@ -2535,16 +2602,26 @@ class SyncRepository(
                         client.from("student_marks").upsert(dto, onConflict = "uuid")
                         dao.markStudentMarkSynced(id, uuid)
                         pushed++
-                        consecutiveFailures = 0
+                        consecutiveNetFailures = 0
                         onBatchSynced?.invoke(1)
                     } catch (ce: kotlinx.coroutines.CancellationException) {
                         throw ce
                     } catch (ex: Exception) {
                         Log.e(TAG, "Failed single student_mark push (id=$id): ${ex.message}")
-                        consecutiveFailures++
-                        if (isFatalSchemaOrAuthError(ex.message) || consecutiveFailures >= 3) {
+                        if (isFatalSchemaOrAuthError(ex.message)) {
                             lastSyncErrorDetail = "student_marks push error: ${ex.message}"
                             break
+                        }
+                        failedRowCount++
+                        if (firstRowError == null) firstRowError = ex.message
+                        if (isNetworkConnectionError(ex)) {
+                            consecutiveNetFailures++
+                            if (consecutiveNetFailures >= 3) {
+                                lastSyncErrorDetail = "student_marks network error: ${ex.message}"
+                                break
+                            }
+                        } else {
+                            consecutiveNetFailures = 0
                         }
                     }
                 }
@@ -2552,6 +2629,9 @@ class SyncRepository(
             }
         }
 
+        if (failedRowCount > 0 && lastSyncErrorDetail.isNullOrBlank()) {
+            lastSyncErrorDetail = "student_marks $failedRowCount ခု ပို့မရပါ: ${firstRowError ?: "Unknown error"}"
+        }
         if (deferredCount > 0 && lastSyncErrorDetail.isNullOrBlank()) {
             lastSyncErrorDetail = "student_marks $deferredCount ခုသည် Student/Assessment ID ချိတ်ဆက်မရသေးပါ"
         }
@@ -3250,10 +3330,12 @@ class SyncRepository(
 
         val failedStudentIdsThisRun = mutableSetOf<Long>()
         var deferredStudentRecordsCount = 0
+        var failedRowCount = 0
+        var firstRowError: String? = null
         var lastSeenId = 0L
 
         while (true) {
-            val unsynced = dao.getAttendanceRecordsForSyncAfter(afterId = lastSeenId, limit = 500)
+            val unsynced = dao.getAttendanceRecordsForSyncAfter(afterId = lastSeenId, limit = 250)
             if (unsynced.isEmpty()) break
             lastSeenId = unsynced.last().id
 
@@ -3316,7 +3398,15 @@ class SyncRepository(
             if (pushBatch.isEmpty()) continue
 
             try {
-                client.from("attendance_records").upsert(pushBatch, onConflict = "uuid")
+                try {
+                    client.from("attendance_records").upsert(pushBatch, onConflict = "uuid")
+                } catch (firstErr: kotlinx.coroutines.CancellationException) {
+                    throw firstErr
+                } catch (firstErr: Exception) {
+                    if (isFatalSchemaOrAuthError(firstErr.message)) throw firstErr
+                    kotlinx.coroutines.delay(500L)
+                    client.from("attendance_records").upsert(pushBatch, onConflict = "uuid")
+                }
 
                 if (blankUuidPairs.isNotEmpty()) {
                     blankUuidPairs.forEach { (id, uuid) ->
@@ -3343,7 +3433,7 @@ class SyncRepository(
                     lastSyncErrorDetail = "Supabase attendance_records schema/index error: ${e.message}"
                     break
                 }
-                var consecutiveFailures = 0
+                var consecutiveNetFailures = 0
                 for (i in pushBatch.indices) {
                     val dto = pushBatch[i]
                     val (id, uuid) = syncedPairs[i]
@@ -3355,16 +3445,26 @@ class SyncRepository(
                             dao.markAttendanceRecordSynced(id, uuid)
                         }
                         pushed++
-                        consecutiveFailures = 0
+                        consecutiveNetFailures = 0
                         onBatchSynced?.invoke(1)
                     } catch (ce: kotlinx.coroutines.CancellationException) {
                         throw ce
                     } catch (ex: Exception) {
                         Log.e(TAG, "Failed single attendance_record push (id=$id): ${ex.message}")
-                        consecutiveFailures++
-                        if (isFatalSchemaOrAuthError(ex.message) || consecutiveFailures >= 3) {
+                        if (isFatalSchemaOrAuthError(ex.message)) {
                             lastSyncErrorDetail = "attendance_records push error: ${ex.message}"
                             break
+                        }
+                        failedRowCount++
+                        if (firstRowError == null) firstRowError = ex.message
+                        if (isNetworkConnectionError(ex)) {
+                            consecutiveNetFailures++
+                            if (consecutiveNetFailures >= 3) {
+                                lastSyncErrorDetail = "attendance_records network error: ${ex.message}"
+                                break
+                            }
+                        } else {
+                            consecutiveNetFailures = 0
                         }
                     }
                 }
@@ -3372,6 +3472,9 @@ class SyncRepository(
             }
         }
 
+        if (failedRowCount > 0 && lastSyncErrorDetail.isNullOrBlank()) {
+            lastSyncErrorDetail = "Attendance $failedRowCount ခု ပို့မရပါ: ${firstRowError ?: "Unknown error"}"
+        }
         if (deferredStudentRecordsCount > 0 && lastSyncErrorDetail.isNullOrBlank()) {
             lastSyncErrorDetail = "Attendance $deferredStudentRecordsCount ခုသည် ကျောင်းသား (${failedStudentIdsThisRun.size} ဦး) Cloud ID မတွေ့သေး၍ ဆိုင်းငံ့ထားရပါသည်"
         }

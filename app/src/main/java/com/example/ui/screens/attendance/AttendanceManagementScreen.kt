@@ -76,6 +76,8 @@ fun AttendanceManagementScreen(
     val monthlyUnsavedEditCount by attendanceViewModel.monthlyUnsavedEditCount.collectAsState()
     val monthlyResetToken by attendanceViewModel.monthlyResetToken.collectAsState()
     val savedMonthlyStudentIds by attendanceViewModel.savedMonthlyStudentIds.collectAsState()
+    val syncProgressText by com.example.data.sync.SyncManager.syncProgressText.collectAsState()
+    val pendingBreakdown by com.example.data.sync.SyncManager.pendingBreakdown.collectAsState()
 
     // Screen-scoped Supabase Realtime for active live attendance collaboration
     DisposableEffect(Unit) {
@@ -139,6 +141,28 @@ fun AttendanceManagementScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 ) {
+                    if (!syncProgressText.isNullOrBlank()) {
+                        Text(
+                            text = syncProgressText!!,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                    } else if (pendingBreakdown.attendance > 0) {
+                        Text(
+                            text = "Cloud မပို့ရသေးသော ကျောင်းခေါ်ချိန်: ${pendingBreakdown.attendance} ခု (Sync ခလုတ်နှိပ်ပါ)",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFFE65100),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(bottom = 4.dp)
+                        )
+                    }
+
                     if (selectedMode == AttendanceMode.DAILY) {
                         // SUMMARY: Present : 28 | Absent : 2 | Late : 1 | Leave : 1
                         Surface(
