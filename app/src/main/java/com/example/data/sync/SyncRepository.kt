@@ -239,8 +239,9 @@ class SyncRepository(
                 other += it.getSubjectsForSync().count { s -> s.isDirty }
             }
             holisticDao?.let {
-                other += it.getHolisticResultsForSync(limit = 500).count { h -> h.isDirty }
-                other += it.getTeacherCommentsForSync(limit = 500).count { t -> t.isDirty }
+                other += it.getDirtyHolisticResultsCount()
+                other += it.getDirtySgiResultsCount()
+                other += it.getDirtyTeacherCommentsCount()
             }
         } catch (e: Exception) {
             Log.w(TAG, "Error counting dirty records breakdown: ${e.message}")
@@ -359,6 +360,14 @@ class SyncRepository(
 
         return try {
             lastSyncErrorDetail = null
+            dbInstance?.let { db ->
+                try {
+                    val compacted = com.example.data.repository.AttendanceRepository.compactLegacyMonthlyAttendanceIfNeeded(db)
+                    if (compacted > 0) {
+                        onProgress("ကျောင်းခေါ်ချိန် စာရင်းဟောင်းများ 1-row စနစ်သို့ ပြောင်းလဲပြီး ($compacted ခု)...")
+                    }
+                } catch (_: Exception) {}
+            }
             val breakdown = getPendingSyncBreakdown()
             if (breakdown.dirtyTotal == 0) {
                 return SyncResult.Success(totalPushed = 0, totalPulled = 0)
@@ -428,11 +437,20 @@ class SyncRepository(
             }
 
             if (holisticDao != null && breakdown.other > 0) {
-                if (holisticDao.getHolisticResultsForSync(limit = 1).isNotEmpty()) {
+                if (holisticDao.getDirtyHolisticResultsCount() > 0) {
+                    onProgress("Holistic Assessment ရလဒ်များ Cloud ပို့နေသည်...")
                     totalPushed += syncHolisticResultsInternal(client, pushOnly = true).first
+                    onBatchDone(totalPushed)
                 }
-                if (holisticDao.getTeacherCommentsForSync(limit = 1).isNotEmpty()) {
-                    totalPushed += syncTeacherCommentsInternal(client).first
+                if (holisticDao.getDirtySgiResultsCount() > 0) {
+                    onProgress("SGI ရလဒ်များ Cloud ပို့နေသည်...")
+                    totalPushed += syncSgiResultsInternal(client, pushOnly = true).first
+                    onBatchDone(totalPushed)
+                }
+                if (holisticDao.getDirtyTeacherCommentsCount() > 0) {
+                    onProgress("ဆရာ/မ မှတ်ချက်များ Cloud ပို့နေသည်...")
+                    totalPushed += syncTeacherCommentsInternal(client, pushOnly = true).first
+                    onBatchDone(totalPushed)
                 }
             }
 
@@ -3031,41 +3049,116 @@ class SyncRepository(
         return Pair(pushed, pulled)
     }
 
+    private suspend fun prefetchStudentIdLookupMaps(client: SupabaseClient): Triple<Map<Long?, StudentSupabaseDto>, Map<String, StudentSupabaseDto>, Map<String, StudentSupabaseDto>> {
+        val remoteStudentsList = fetchAllRemotePaged<StudentSupabaseDto>(client, "students", 1000L)
+        val remoteStudentById = remoteStudentsList.associateBy { it.id }
+        val remoteStudentByUuid = remoteStudentsList.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
+        val remoteStudentByCode = remoteStudentsList.filter { it.studentId.isNotBlank() }.associateBy { it.studentId.trim().uppercase() }
+
+        remoteStudentsList.forEach { remoteStudent ->
+            if (remoteStudent.id != null) {
+                val localStudent = (if (remoteStudent.uuid.isNotBlank()) {
+                    studentDao.getStudentByUuid(remoteStudent.uuid)
+                } else null) ?: (if (remoteStudent.studentId.isNotBlank()) {
+                    studentDao.getStudentByCode(remoteStudent.studentId)
+                } else null)
+
+                if (localStudent != null) {
+                    localToRemoteStudentIdCache[localStudent.id] = remoteStudent.id
+                    remoteToLocalStudentIdCache[remoteStudent.id] = localStudent.id
+                }
+            }
+        }
+        return Triple(remoteStudentById, remoteStudentByUuid, remoteStudentByCode)
+    }
+
     private suspend fun syncHolisticResultsInternal(client: SupabaseClient, pushOnly: Boolean = false): Pair<Int, Int> {
         val dao = holisticDao ?: return Pair(0, 0)
         var pushed = 0; var pulled = 0
 
+        val (_, remoteStudentByUuid, remoteStudentByCode) = prefetchStudentIdLookupMaps(client)
+        val failedStudentIdsThisRun = mutableSetOf<Long>()
+        var lastSeenId = 0L
+
         while (true) {
-            val unsynced = dao.getHolisticResultsForSync(limit = 300)
+            val unsynced = dao.getHolisticResultsForSyncAfter(afterId = lastSeenId, limit = 250)
             if (unsynced.isEmpty()) break
-            var batchProcessed = 0
+            lastSeenId = unsynced.last().id
+
+            val pushBatch = mutableListOf<HolisticResultPushDto>()
+            val syncedPairs = mutableListOf<Pair<Long, String>>()
+            val blankUuidPairs = mutableListOf<Pair<Long, String>>()
+
             for (item in unsynced) {
-                val assignedUuid = item.uuid.ifBlank { UUID.randomUUID().toString() }
+                val hadBlankUuid = item.uuid.isBlank()
+                val assignedUuid = if (hadBlankUuid) UUID.randomUUID().toString() else item.uuid
                 val localStudent = studentDao.getStudentById(item.studentId)
                 if (localStudent == null) {
                     Log.w(TAG, "Skipping holistic_result push: local studentId ${item.studentId} not found")
                     dao.markHolisticResultSynced(item.id, assignedUuid)
-                    batchProcessed++
                     continue
                 }
-                val targetStudentId = ensureRemoteStudentId(client, localStudent)
-                try {
-                    val updated = if (item.uuid.isBlank()) item.copy(uuid = assignedUuid) else item
-                    val pushDto = HolisticResultPushDto.fromEntity(
+                if (localStudent.id in failedStudentIdsThisRun) continue
+                val targetStudentId = localToRemoteStudentIdCache[localStudent.id]
+                    ?: (if (localStudent.uuid.isNotBlank()) remoteStudentByUuid[localStudent.uuid]?.id else null)
+                    ?: (if (localStudent.studentCode.isNotBlank()) remoteStudentByCode[localStudent.studentCode.trim().uppercase()]?.id else null)
+                    ?: ensureRemoteStudentIdOrNull(client, localStudent)
+                if (targetStudentId == null) {
+                    failedStudentIdsThisRun.add(localStudent.id)
+                    continue
+                }
+                val updated = if (hadBlankUuid) item.copy(uuid = assignedUuid) else item
+                pushBatch.add(
+                    HolisticResultPushDto.fromEntity(
                         entity = updated,
                         targetStudentId = targetStudentId,
                         targetCategoryId = item.categoryId
                     )
-                    client.from("holistic_results").upsert(pushDto, onConflict = "uuid")
-                    dao.markHolisticResultSynced(updated.id, assignedUuid)
-                    pushed++
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to push holistic_result: ${e.message}")
-                    dao.markHolisticResultSynced(item.id, assignedUuid)
-                }
-                batchProcessed++
+                )
+                syncedPairs.add(Pair(updated.id, assignedUuid))
+                if (hadBlankUuid) blankUuidPairs.add(Pair(updated.id, assignedUuid))
             }
-            if (batchProcessed == 0) break
+
+            if (pushBatch.isEmpty()) continue
+
+            try {
+                try {
+                    client.from("holistic_results").upsert(pushBatch, onConflict = "uuid")
+                } catch (firstErr: kotlinx.coroutines.CancellationException) {
+                    throw firstErr
+                } catch (firstErr: Exception) {
+                    if (isFatalSchemaOrAuthError(firstErr.message)) throw firstErr
+                    kotlinx.coroutines.delay(500L)
+                    client.from("holistic_results").upsert(pushBatch, onConflict = "uuid")
+                }
+                blankUuidPairs.forEach { (id, uuid) -> dao.markHolisticResultSynced(id, uuid) }
+                dao.markHolisticResultsBatchSynced(syncedPairs.map { it.first })
+                pushed += pushBatch.size
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.e(TAG, "Batch upsert holistic_results failed: ${e.message}")
+                if (isFatalSchemaOrAuthError(e.message)) {
+                    lastSyncErrorDetail = "holistic_results schema/permission error: ${e.message}"
+                    break
+                }
+                for (i in pushBatch.indices) {
+                    val dto = pushBatch[i]
+                    val (id, uuid) = syncedPairs[i]
+                    try {
+                        client.from("holistic_results").upsert(dto, onConflict = "uuid")
+                        dao.markHolisticResultSynced(id, uuid)
+                        pushed++
+                    } catch (ex: Exception) {
+                        Log.e(TAG, "Failed single holistic_result push (id=$id): ${ex.message}")
+                        if (isFatalSchemaOrAuthError(ex.message) || isNetworkConnectionError(ex)) {
+                            lastSyncErrorDetail = "holistic_results push error: ${ex.message}"
+                            break
+                        }
+                    }
+                }
+                if (!lastSyncErrorDetail.isNullOrBlank()) break
+            }
         }
 
         if (pushOnly) {
@@ -3074,8 +3167,8 @@ class SyncRepository(
 
         try {
             val allRemoteHolistic = fetchAllRemotePaged<HolisticResultSupabaseDto>(client, "holistic_results", 1000L)
-            val remotes = allRemoteHolistic
-            for (remoteDto in remotes) {
+            val toUpsert = mutableListOf<HolisticResultEntity>()
+            for (remoteDto in allRemoteHolistic) {
                 val existingLocal = if (remoteDto.uuid.isNotBlank()) dao.getHolisticResultByUuid(remoteDto.uuid) else null
                 if (existingLocal != null) {
                     val remoteEntity = remoteDto.toEntity(
@@ -3084,15 +3177,16 @@ class SyncRepository(
                         grade = existingLocal.grade,
                         className = existingLocal.className
                     )
-                    if (!existingLocal.isDirty || remoteEntity.updatedAt > existingLocal.updatedAt) {
-                        dao.insertOrUpdateHolisticResults(listOf(remoteEntity))
-                        pulled++
+                    if (!existingLocal.isDirty && (remoteEntity.updatedAt > existingLocal.updatedAt || existingLocal.uuid != remoteEntity.uuid)) {
+                        toUpsert.add(remoteEntity)
                     }
                 } else {
-                    val newEntity = remoteDto.toEntity()
-                    dao.insertOrUpdateHolisticResults(listOf(newEntity))
-                    pulled++
+                    toUpsert.add(remoteDto.toEntity())
                 }
+            }
+            if (toUpsert.isNotEmpty()) {
+                toUpsert.chunked(500).forEach { dao.insertOrUpdateHolisticResults(it) }
+                pulled += toUpsert.size
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to pull remote holistic_results: ${e.message}")
@@ -3154,54 +3248,102 @@ class SyncRepository(
         return Pair(pushed, pulled)
     }
 
-    private suspend fun syncSgiResultsInternal(client: SupabaseClient): Pair<Int, Int> {
+    private suspend fun syncSgiResultsInternal(client: SupabaseClient, pushOnly: Boolean = false): Pair<Int, Int> {
         val dao = holisticDao ?: return Pair(0, 0)
         var pushed = 0; var pulled = 0
 
-        val remoteMap = try {
-            client.from("sgi_results").select().decodeList<SgiResultSupabaseDto>()
-                .associateBy { it.uuid }
-        } catch (e: Exception) {
-            emptyMap()
-        }
+        val (_, remoteStudentByUuid, remoteStudentByCode) = prefetchStudentIdLookupMaps(client)
+        val failedStudentIdsThisRun = mutableSetOf<Long>()
+        var lastSeenId = 0L
 
         while (true) {
-            val unsynced = dao.getSgiResultsForSync(limit = 300)
+            val unsynced = dao.getSgiResultsForSyncAfter(afterId = lastSeenId, limit = 250)
             if (unsynced.isEmpty()) break
-            var batchProcessed = 0
+            lastSeenId = unsynced.last().id
+
+            val pushBatch = mutableListOf<SgiResultPushDto>()
+            val syncedPairs = mutableListOf<Pair<Long, String>>()
+            val blankUuidPairs = mutableListOf<Pair<Long, String>>()
+
             for (item in unsynced) {
-                val assignedUuid = item.uuid.ifBlank { UUID.randomUUID().toString() }
+                val hadBlankUuid = item.uuid.isBlank()
+                val assignedUuid = if (hadBlankUuid) UUID.randomUUID().toString() else item.uuid
                 val localStudent = studentDao.getStudentById(item.studentId)
                 if (localStudent == null) {
                     Log.w(TAG, "Skipping sgi_result push: local studentId ${item.studentId} not found")
                     dao.markSgiResultSynced(item.id, assignedUuid)
-                    batchProcessed++
                     continue
                 }
-                val targetStudentId = ensureRemoteStudentId(client, localStudent)
-                try {
-                    val updated = if (item.uuid.isBlank()) item.copy(uuid = assignedUuid) else item
-                    val pushDto = SgiResultPushDto.fromEntity(
+                if (localStudent.id in failedStudentIdsThisRun) continue
+                val targetStudentId = localToRemoteStudentIdCache[localStudent.id]
+                    ?: (if (localStudent.uuid.isNotBlank()) remoteStudentByUuid[localStudent.uuid]?.id else null)
+                    ?: (if (localStudent.studentCode.isNotBlank()) remoteStudentByCode[localStudent.studentCode.trim().uppercase()]?.id else null)
+                    ?: ensureRemoteStudentIdOrNull(client, localStudent)
+                if (targetStudentId == null) {
+                    failedStudentIdsThisRun.add(localStudent.id)
+                    continue
+                }
+                val updated = if (hadBlankUuid) item.copy(uuid = assignedUuid) else item
+                pushBatch.add(
+                    SgiResultPushDto.fromEntity(
                         entity = updated,
                         targetStudentId = targetStudentId,
                         targetCategoryId = item.sgiCategoryId
                     )
-                    client.from("sgi_results").upsert(pushDto, onConflict = "uuid")
-                    dao.markSgiResultSynced(updated.id, assignedUuid)
-                    pushed++
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to push sgi_result: ${e.message}")
-                    dao.markSgiResultSynced(item.id, assignedUuid)
-                }
-                batchProcessed++
+                )
+                syncedPairs.add(Pair(updated.id, assignedUuid))
+                if (hadBlankUuid) blankUuidPairs.add(Pair(updated.id, assignedUuid))
             }
-            if (batchProcessed == 0) break
+
+            if (pushBatch.isEmpty()) continue
+
+            try {
+                try {
+                    client.from("sgi_results").upsert(pushBatch, onConflict = "uuid")
+                } catch (firstErr: kotlinx.coroutines.CancellationException) {
+                    throw firstErr
+                } catch (firstErr: Exception) {
+                    if (isFatalSchemaOrAuthError(firstErr.message)) throw firstErr
+                    kotlinx.coroutines.delay(500L)
+                    client.from("sgi_results").upsert(pushBatch, onConflict = "uuid")
+                }
+                blankUuidPairs.forEach { (id, uuid) -> dao.markSgiResultSynced(id, uuid) }
+                dao.markSgiResultsBatchSynced(syncedPairs.map { it.first })
+                pushed += pushBatch.size
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.e(TAG, "Batch upsert sgi_results failed: ${e.message}")
+                if (isFatalSchemaOrAuthError(e.message)) {
+                    lastSyncErrorDetail = "sgi_results schema/permission error: ${e.message}"
+                    break
+                }
+                for (i in pushBatch.indices) {
+                    val dto = pushBatch[i]
+                    val (id, uuid) = syncedPairs[i]
+                    try {
+                        client.from("sgi_results").upsert(dto, onConflict = "uuid")
+                        dao.markSgiResultSynced(id, uuid)
+                        pushed++
+                    } catch (ex: Exception) {
+                        Log.e(TAG, "Failed single sgi_result push (id=$id): ${ex.message}")
+                        if (isFatalSchemaOrAuthError(ex.message) || isNetworkConnectionError(ex)) {
+                            lastSyncErrorDetail = "sgi_results push error: ${ex.message}"
+                            break
+                        }
+                    }
+                }
+                if (!lastSyncErrorDetail.isNullOrBlank()) break
+            }
+        }
+
+        if (pushOnly) {
+            return Pair(pushed, 0)
         }
 
         try {
-            val remotes = remoteMap.values.ifEmpty {
-                client.from("sgi_results").select().decodeList<SgiResultSupabaseDto>()
-            }
+            val remotes = fetchAllRemotePaged<SgiResultSupabaseDto>(client, "sgi_results", 1000L)
+            val toUpsert = mutableListOf<SgiResultEntity>()
             for (remoteDto in remotes) {
                 val existingLocal = if (remoteDto.uuid.isNotBlank()) dao.getSgiResultByUuid(remoteDto.uuid) else null
                 if (existingLocal != null) {
@@ -3211,15 +3353,16 @@ class SyncRepository(
                         grade = existingLocal.grade,
                         className = existingLocal.className
                     )
-                    if (!existingLocal.isDirty || remoteEntity.updatedAt > existingLocal.updatedAt) {
-                        dao.insertOrUpdateSgiResults(listOf(remoteEntity))
-                        pulled++
+                    if (!existingLocal.isDirty && (remoteEntity.updatedAt > existingLocal.updatedAt || existingLocal.uuid != remoteEntity.uuid)) {
+                        toUpsert.add(remoteEntity)
                     }
                 } else {
-                    val newEntity = remoteDto.toEntity()
-                    dao.insertOrUpdateSgiResults(listOf(newEntity))
-                    pulled++
+                    toUpsert.add(remoteDto.toEntity())
                 }
+            }
+            if (toUpsert.isNotEmpty()) {
+                toUpsert.chunked(500).forEach { dao.insertOrUpdateSgiResults(it) }
+                pulled += toUpsert.size
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to pull remote sgi_results: ${e.message}")
@@ -3227,53 +3370,101 @@ class SyncRepository(
         return Pair(pushed, pulled)
     }
 
-    private suspend fun syncTeacherCommentsInternal(client: SupabaseClient): Pair<Int, Int> {
+    private suspend fun syncTeacherCommentsInternal(client: SupabaseClient, pushOnly: Boolean = false): Pair<Int, Int> {
         val dao = holisticDao ?: return Pair(0, 0)
         var pushed = 0; var pulled = 0
 
-        val remoteMap = try {
-            client.from("teacher_comments").select().decodeList<TeacherCommentSupabaseDto>()
-                .associateBy { it.uuid }
-        } catch (e: Exception) {
-            emptyMap()
-        }
+        val (_, remoteStudentByUuid, remoteStudentByCode) = prefetchStudentIdLookupMaps(client)
+        val failedStudentIdsThisRun = mutableSetOf<Long>()
+        var lastSeenId = 0L
 
         while (true) {
-            val unsynced = dao.getTeacherCommentsForSync(limit = 300)
+            val unsynced = dao.getTeacherCommentsForSyncAfter(afterId = lastSeenId, limit = 250)
             if (unsynced.isEmpty()) break
-            var batchProcessed = 0
+            lastSeenId = unsynced.last().id
+
+            val pushBatch = mutableListOf<TeacherCommentPushDto>()
+            val syncedPairs = mutableListOf<Pair<Long, String>>()
+            val blankUuidPairs = mutableListOf<Pair<Long, String>>()
+
             for (item in unsynced) {
-                val assignedUuid = item.uuid.ifBlank { UUID.randomUUID().toString() }
+                val hadBlankUuid = item.uuid.isBlank()
+                val assignedUuid = if (hadBlankUuid) UUID.randomUUID().toString() else item.uuid
                 val localStudent = studentDao.getStudentById(item.studentId)
                 if (localStudent == null) {
                     Log.w(TAG, "Skipping teacher_comment push: local studentId ${item.studentId} not found")
                     dao.markTeacherCommentSynced(item.id, assignedUuid)
-                    batchProcessed++
                     continue
                 }
-                val targetStudentId = ensureRemoteStudentId(client, localStudent)
-                try {
-                    val updated = if (item.uuid.isBlank()) item.copy(uuid = assignedUuid) else item
-                    val pushDto = TeacherCommentPushDto.fromEntity(
+                if (localStudent.id in failedStudentIdsThisRun) continue
+                val targetStudentId = localToRemoteStudentIdCache[localStudent.id]
+                    ?: (if (localStudent.uuid.isNotBlank()) remoteStudentByUuid[localStudent.uuid]?.id else null)
+                    ?: (if (localStudent.studentCode.isNotBlank()) remoteStudentByCode[localStudent.studentCode.trim().uppercase()]?.id else null)
+                    ?: ensureRemoteStudentIdOrNull(client, localStudent)
+                if (targetStudentId == null) {
+                    failedStudentIdsThisRun.add(localStudent.id)
+                    continue
+                }
+                val updated = if (hadBlankUuid) item.copy(uuid = assignedUuid) else item
+                pushBatch.add(
+                    TeacherCommentPushDto.fromEntity(
                         entity = updated,
                         targetStudentId = targetStudentId
                     )
-                    client.from("teacher_comments").upsert(pushDto, onConflict = "uuid")
-                    dao.markTeacherCommentSynced(updated.id, assignedUuid)
-                    pushed++
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to push teacher_comment: ${e.message}")
-                    dao.markTeacherCommentSynced(item.id, assignedUuid)
-                }
-                batchProcessed++
+                )
+                syncedPairs.add(Pair(updated.id, assignedUuid))
+                if (hadBlankUuid) blankUuidPairs.add(Pair(updated.id, assignedUuid))
             }
-            if (batchProcessed == 0) break
+
+            if (pushBatch.isEmpty()) continue
+
+            try {
+                try {
+                    client.from("teacher_comments").upsert(pushBatch, onConflict = "uuid")
+                } catch (firstErr: kotlinx.coroutines.CancellationException) {
+                    throw firstErr
+                } catch (firstErr: Exception) {
+                    if (isFatalSchemaOrAuthError(firstErr.message)) throw firstErr
+                    kotlinx.coroutines.delay(500L)
+                    client.from("teacher_comments").upsert(pushBatch, onConflict = "uuid")
+                }
+                blankUuidPairs.forEach { (id, uuid) -> dao.markTeacherCommentSynced(id, uuid) }
+                dao.markTeacherCommentsBatchSynced(syncedPairs.map { it.first })
+                pushed += pushBatch.size
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.e(TAG, "Batch upsert teacher_comments failed: ${e.message}")
+                if (isFatalSchemaOrAuthError(e.message)) {
+                    lastSyncErrorDetail = "teacher_comments schema/permission error: ${e.message}"
+                    break
+                }
+                for (i in pushBatch.indices) {
+                    val dto = pushBatch[i]
+                    val (id, uuid) = syncedPairs[i]
+                    try {
+                        client.from("teacher_comments").upsert(dto, onConflict = "uuid")
+                        dao.markTeacherCommentSynced(id, uuid)
+                        pushed++
+                    } catch (ex: Exception) {
+                        Log.e(TAG, "Failed single teacher_comment push (id=$id): ${ex.message}")
+                        if (isFatalSchemaOrAuthError(ex.message) || isNetworkConnectionError(ex)) {
+                            lastSyncErrorDetail = "teacher_comments push error: ${ex.message}"
+                            break
+                        }
+                    }
+                }
+                if (!lastSyncErrorDetail.isNullOrBlank()) break
+            }
+        }
+
+        if (pushOnly) {
+            return Pair(pushed, 0)
         }
 
         try {
-            val remotes = remoteMap.values.ifEmpty {
-                client.from("teacher_comments").select().decodeList<TeacherCommentSupabaseDto>()
-            }
+            val remotes = fetchAllRemotePaged<TeacherCommentSupabaseDto>(client, "teacher_comments", 1000L)
+            val toUpsert = mutableListOf<TeacherCommentEntity>()
             for (remoteDto in remotes) {
                 val existingLocal = if (remoteDto.uuid.isNotBlank()) dao.getTeacherCommentByUuid(remoteDto.uuid) else null
                 if (existingLocal != null) {
@@ -3282,15 +3473,16 @@ class SyncRepository(
                         grade = existingLocal.grade,
                         className = existingLocal.className
                     )
-                    if (!existingLocal.isDirty || remoteEntity.updatedAt > existingLocal.updatedAt) {
-                        dao.insertOrUpdateTeacherComment(remoteEntity)
-                        pulled++
+                    if (!existingLocal.isDirty && (remoteEntity.updatedAt > existingLocal.updatedAt || existingLocal.uuid != remoteEntity.uuid)) {
+                        toUpsert.add(remoteEntity)
                     }
                 } else {
-                    val newEntity = remoteDto.toEntity()
-                    dao.insertOrUpdateTeacherComment(newEntity)
-                    pulled++
+                    toUpsert.add(remoteDto.toEntity())
                 }
+            }
+            if (toUpsert.isNotEmpty()) {
+                toUpsert.chunked(500).forEach { dao.insertOrUpdateTeacherComments(it) }
+                pulled += toUpsert.size
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to pull remote teacher_comments: ${e.message}")
@@ -3304,6 +3496,11 @@ class SyncRepository(
         onBatchSynced: (suspend (Int) -> Unit)? = null
     ): Pair<Int, Int> {
         val dao = attendanceDao ?: return Pair(0, 0)
+        dbInstance?.let { db ->
+            try {
+                com.example.data.repository.AttendanceRepository.compactLegacyMonthlyAttendanceIfNeeded(db)
+            } catch (_: Exception) {}
+        }
         var pushed = 0; var pulled = 0
 
         // Pre-fetch remote students list once to eliminate sequential network calls
@@ -3455,6 +3652,30 @@ class SyncRepository(
                             lastSyncErrorDetail = "attendance_records push error: ${ex.message}"
                             break
                         }
+                        // Self-heal legacy UNIQUE(student_id, date) conflict when pushing 1-row MONTHLY summaries
+                        val msgLower = ex.message?.lowercase().orEmpty()
+                        if (dto.session == "MONTHLY" && (msgLower.contains("23505") || msgLower.contains("duplicate key"))) {
+                            try {
+                                client.from("attendance_records").delete {
+                                    filter {
+                                        eq("student_id", dto.studentId)
+                                        eq("date", dto.date)
+                                    }
+                                }
+                                client.from("attendance_records").upsert(dto, onConflict = "uuid")
+                                if (id in deletedRecordIdsInBatch) {
+                                    dao.deleteAttendanceRecordById(id)
+                                } else {
+                                    dao.markAttendanceRecordSynced(id, uuid)
+                                }
+                                pushed++
+                                consecutiveNetFailures = 0
+                                onBatchSynced?.invoke(1)
+                                continue
+                            } catch (retryEx: Exception) {
+                                Log.e(TAG, "Self-heal retry failed for MONTHLY attendance (id=$id): ${retryEx.message}")
+                            }
+                        }
                         failedRowCount++
                         if (firstRowError == null) firstRowError = ex.message
                         if (isNetworkConnectionError(ex)) {
@@ -3516,8 +3737,24 @@ class SyncRepository(
             val localByNaturalKey = allLocalAttendance.associateBy {
                 "${it.academicYear.trim().uppercase()}_${it.date.trim()}_${it.session.name}_${it.grade.trim().uppercase()}_${it.className.trim().uppercase()}_${it.studentId}"
             }
+            val activeMonthlyKeys = allLocalAttendance
+                .filter { !it.isDeleted && com.example.data.local.entity.MonthlyAttendanceCodec.isMonthlySummary(it) }
+                .map { "${it.studentId}_${it.academicYear.trim().uppercase()}_${it.date.take(7)}" }
+                .toMutableSet()
 
             val sortedRemotes = allRemoteAttendance.sortedBy { parseIsoToMillis(it.updatedAt) }
+            sortedRemotes.filter { !it.isDeleted && it.session.equals("MONTHLY", ignoreCase = true) }.forEach { remoteDto ->
+                val remoteStu = remoteStudentById[remoteDto.studentId]
+                val resolvedStuId = (remoteToLocalStudentIdCache[remoteDto.studentId])
+                    ?: (remoteStu?.let { rStu ->
+                        (if (rStu.uuid.isNotBlank()) studentByUuid[rStu.uuid]?.id else null)
+                            ?: (if (rStu.studentId.isNotBlank()) studentByCode[rStu.studentId.trim().uppercase()]?.id else null)
+                    })
+                    ?: (if (!studentsFetchOk) studentById[remoteDto.studentId]?.id else null)
+                if (resolvedStuId != null && remoteDto.date.length >= 7) {
+                    activeMonthlyKeys.add("${resolvedStuId}_${remoteDto.academicYear.trim().uppercase()}_${remoteDto.date.take(7)}")
+                }
+            }
             val dedupPulledMap = LinkedHashMap<String, AttendanceRecordEntity>()
 
             for (remoteDto in sortedRemotes) {
@@ -3547,6 +3784,14 @@ class SyncRepository(
                     AttendanceSession.valueOf(remoteDto.session.trim().uppercase()).name
                 } catch (_: Exception) {
                     AttendanceSession.MORNING.name
+                }
+                val monthKey = "${resolvedStudentId}_${remoteDto.academicYear.trim().uppercase()}_${remoteDto.date.take(7)}"
+                // Skip legacy exploded daily rows whenever this student+month already has a canonical MONTHLY 1-row summary
+                if (!remoteDto.isDeleted && normalizedSession != AttendanceSession.MONTHLY.name && monthKey in activeMonthlyKeys) {
+                    continue
+                }
+                if (!remoteDto.isDeleted && normalizedSession == AttendanceSession.MONTHLY.name && remoteDto.date.length >= 7) {
+                    dao.deleteDailyAttendanceForStudentMonth(resolvedStudentId, remoteDto.academicYear, remoteDto.date.take(7))
                 }
                 val attKey = "${remoteDto.academicYear.trim().uppercase()}_${remoteDto.date.trim()}_${normalizedSession}_${remoteDto.grade.trim().uppercase()}_${resolvedClass.trim().uppercase()}_$resolvedStudentId"
                 val existingLocal = (if (remoteDto.uuid.isNotBlank()) localByUuid[remoteDto.uuid] else null)

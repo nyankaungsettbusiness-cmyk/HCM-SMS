@@ -592,7 +592,47 @@ enum class AttendanceStatus(val displayName: String) {
 
 enum class AttendanceSession(val displayName: String) {
     MORNING("Morning"),
-    EVENING("Evening")
+    EVENING("Evening"),
+    MONTHLY("Monthly")
+}
+
+data class MonthlyAttendanceSummaryValues(
+    val schoolDays: Double,
+    val presentDays: Double,
+    val absentDays: Double,
+    val leaveDays: Double
+)
+
+object MonthlyAttendanceCodec {
+    private const val PREFIX = "MONTHLY"
+
+    fun encode(schoolDays: Double, presentDays: Double, absentDays: Double, leaveDays: Double): String {
+        val fmt = { v: Double ->
+            val rounded = (v * 10.0).let { kotlin.math.round(it) } / 10.0
+            if (rounded % 1.0 == 0.0) rounded.toInt().toString() else rounded.toString()
+        }
+        return "$PREFIX|${fmt(schoolDays)}|${fmt(presentDays)}|${fmt(absentDays)}|${fmt(leaveDays)}"
+    }
+
+    fun isMonthlySummary(record: AttendanceRecordEntity): Boolean {
+        return record.session == AttendanceSession.MONTHLY || record.value.startsWith("$PREFIX|")
+    }
+
+    fun decode(record: AttendanceRecordEntity): MonthlyAttendanceSummaryValues? {
+        if (!record.value.startsWith("$PREFIX|")) return null
+        val parts = record.value.split("|")
+        if (parts.size < 5) return null
+        val total = parts[1].toDoubleOrNull() ?: return null
+        val present = parts[2].toDoubleOrNull() ?: 0.0
+        val absent = parts[3].toDoubleOrNull() ?: 0.0
+        val leave = parts[4].toDoubleOrNull() ?: 0.0
+        return MonthlyAttendanceSummaryValues(
+            schoolDays = total.coerceAtLeast(0.0),
+            presentDays = present.coerceAtLeast(0.0),
+            absentDays = absent.coerceAtLeast(0.0),
+            leaveDays = leave.coerceAtLeast(0.0)
+        )
+    }
 }
 
 @Entity(
@@ -606,7 +646,7 @@ enum class AttendanceSession(val displayName: String) {
 data class AttendanceRecordEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val academicYear: String = "",
-    val date: String, // YYYY-MM-DD
+    val date: String, // YYYY-MM-DD (or YYYY-MM-01 for MONTHLY summary row)
     val session: AttendanceSession,
     val studentId: Long,
     val studentCode: String,
@@ -614,6 +654,7 @@ data class AttendanceRecordEntity(
     val grade: String,
     val className: String,
     val status: AttendanceStatus,
+    val value: String = "",
     val recordedBy: String = "Teacher",
     val recordedDateTime: Long = System.currentTimeMillis(),
     val uuid: String = "",

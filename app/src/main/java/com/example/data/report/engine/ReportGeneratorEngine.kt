@@ -180,18 +180,34 @@ object ReportGeneratorEngine {
                 (it.academicYear.equals(academicYear, ignoreCase = true) || academicYear.isBlank() || it.academicYear.isBlank())
         }
 
-        val cumHasDualSessions = studentRecords.groupBy { it.date }.any { it.value.size > 1 }
-        val cumDivisor = if (cumHasDualSessions) 2.0 else 1.0
-        val cumTotalSessions = studentRecords.size
-        val cumPresentCount = studentRecords.count { it.status == AttendanceStatus.PRESENT }
-        val cumLateCount = studentRecords.count { it.status == AttendanceStatus.LATE }
-        val cumAbsentCount = studentRecords.count { it.status == AttendanceStatus.ABSENT }
+        var cumTotalD = 0.0
+        var cumPresentD = 0.0
+        var cumLateD = 0.0
+        var cumAbsentD = 0.0
+        studentRecords.groupBy { it.date.take(7) }.values.forEach { monthGroup ->
+            val monthlyRec = monthGroup
+                .filter { com.example.data.local.entity.MonthlyAttendanceCodec.isMonthlySummary(it) }
+                .maxByOrNull { it.updatedAt }
+            val decoded = monthlyRec?.let { com.example.data.local.entity.MonthlyAttendanceCodec.decode(it) }
+            if (decoded != null) {
+                cumTotalD += decoded.schoolDays
+                cumPresentD += decoded.presentDays
+                cumAbsentD += decoded.absentDays
+            } else {
+                val hasDual = monthGroup.groupBy { it.date }.any { it.value.size > 1 }
+                val div = if (hasDual) 2.0 else 1.0
+                cumTotalD += monthGroup.size / div
+                cumPresentD += monthGroup.count { it.status == AttendanceStatus.PRESENT } / div
+                cumLateD += monthGroup.count { it.status == AttendanceStatus.LATE } / div
+                cumAbsentD += monthGroup.count { it.status == AttendanceStatus.ABSENT } / div
+            }
+        }
 
-        val cumTotal = if (cumTotalSessions > 0) (cumTotalSessions / cumDivisor).roundToInt().coerceAtLeast(1) else 0
-        val cumPresent = (cumPresentCount / cumDivisor).roundToInt()
-        val cumAbsent = (cumAbsentCount / cumDivisor).roundToInt()
-        val cumPct = if (cumTotalSessions > 0) {
-            ((cumPresentCount + cumLateCount * 0.5) / cumTotalSessions.toDouble()) * 100.0
+        val cumTotal = cumTotalD.roundToInt()
+        val cumPresent = cumPresentD.roundToInt()
+        val cumAbsent = cumAbsentD.roundToInt()
+        val cumPct = if (cumTotalD > 0.0) {
+            ((cumPresentD + cumLateD * 0.5) / cumTotalD) * 100.0
         } else {
             0.0
         }
@@ -222,26 +238,44 @@ object ReportGeneratorEngine {
             }
         }
 
-        val monthHasDualSessions = monthRecords.groupBy { it.date }.any { it.value.size > 1 }
-        val monthDivisor = if (monthHasDualSessions) 2.0 else 1.0
-        val monthTotalSessions = monthRecords.size
-        val monthPresentCount = monthRecords.count { it.status == AttendanceStatus.PRESENT }
-        val monthLateCount = monthRecords.count { it.status == AttendanceStatus.LATE }
-        val monthAbsentCount = monthRecords.count { it.status == AttendanceStatus.ABSENT }
-        val monthLeaveCount = monthRecords.count { it.status == AttendanceStatus.LEAVE }
+        var monthTotalD = 0.0
+        var monthPresentD = 0.0
+        var monthLateD = 0.0
+        var monthAbsentD = 0.0
+        var monthLeaveD = 0.0
+        monthRecords.groupBy { it.date.take(7) }.values.forEach { monthGroup ->
+            val monthlyRec = monthGroup
+                .filter { com.example.data.local.entity.MonthlyAttendanceCodec.isMonthlySummary(it) }
+                .maxByOrNull { it.updatedAt }
+            val decoded = monthlyRec?.let { com.example.data.local.entity.MonthlyAttendanceCodec.decode(it) }
+            if (decoded != null) {
+                monthTotalD += decoded.schoolDays
+                monthPresentD += decoded.presentDays
+                monthAbsentD += decoded.absentDays
+                monthLeaveD += decoded.leaveDays
+            } else {
+                val hasDual = monthGroup.groupBy { it.date }.any { it.value.size > 1 }
+                val div = if (hasDual) 2.0 else 1.0
+                monthTotalD += monthGroup.size / div
+                monthPresentD += monthGroup.count { it.status == AttendanceStatus.PRESENT } / div
+                monthLateD += monthGroup.count { it.status == AttendanceStatus.LATE } / div
+                monthAbsentD += monthGroup.count { it.status == AttendanceStatus.ABSENT } / div
+                monthLeaveD += monthGroup.count { it.status == AttendanceStatus.LEAVE } / div
+            }
+        }
 
-        val monthTotal = if (monthTotalSessions > 0) (monthTotalSessions / monthDivisor).roundToInt().coerceAtLeast(1) else 0
-        val monthPresent = (monthPresentCount / monthDivisor).roundToInt()
-        val monthAbsent = (monthAbsentCount / monthDivisor).roundToInt()
-        val monthLeave = (monthLeaveCount / monthDivisor).roundToInt()
-        val monthPct = if (monthTotalSessions > 0) {
-            ((monthPresentCount + monthLateCount * 0.5) / monthTotalSessions.toDouble()) * 100.0
+        val monthTotal = monthTotalD.roundToInt()
+        val monthPresent = monthPresentD.roundToInt()
+        val monthAbsent = monthAbsentD.roundToInt()
+        val monthLeave = monthLeaveD.roundToInt()
+        val monthPct = if (monthTotalD > 0.0) {
+            ((monthPresentD + monthLateD * 0.5) / monthTotalD) * 100.0
         } else {
             0.0
         }
 
         val badge = when {
-            monthTotalSessions == 0 -> "No Attendance Recorded"
+            monthTotalD <= 0.0 -> "No Attendance Recorded"
             monthPct >= 95.0 -> "Excellent Attendance (${(monthPct * 10).roundToInt() / 10.0}%)"
             monthPct >= 85.0 -> "Good Attendance (${(monthPct * 10).roundToInt() / 10.0}%)"
             else -> "Needs Attention (${(monthPct * 10).roundToInt() / 10.0}%)"

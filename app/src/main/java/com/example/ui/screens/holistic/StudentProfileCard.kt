@@ -267,13 +267,14 @@ fun StudentProfileView(
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
 
-                CommentBlock(title = "🌟 Positive Comments", content = positiveComments)
+                CommentBlock(title = "🌟 1. Student Strength", content = positiveComments)
                 Spacer(modifier = Modifier.height(6.dp))
-                CommentBlock(title = "🎯 Areas for Improvement", content = areasForImprovement)
+                CommentBlock(
+                    title = "🎯 2. Areas for Improvement",
+                    content = areasForImprovement.ifBlank { futureRecommendation }
+                )
                 Spacer(modifier = Modifier.height(6.dp))
-                CommentBlock(title = "📝 General Comment", content = generalComment)
-                Spacer(modifier = Modifier.height(6.dp))
-                CommentBlock(title = "🚀 Future Recommendation", content = futureRecommendation)
+                CommentBlock(title = "📝 3. Teacher Comment", content = generalComment)
             }
         }
 

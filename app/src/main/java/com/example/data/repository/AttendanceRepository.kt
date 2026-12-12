@@ -8,6 +8,7 @@ import com.example.data.local.entity.AttendanceStatus
 import com.example.data.local.entity.StudentEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.withLock
 import kotlin.math.roundToInt
 
 data class MonthlyStudentAttendanceInput(
@@ -134,47 +135,45 @@ class AttendanceRepository(
     suspend fun calculateStudentSummarySync(studentId: Long, academicYear: String): StudentAttendanceSummary? {
         val student = studentDao.getStudentById(studentId) ?: return null
         val records = attendanceDao.getAttendanceListForStudentSync(studentId, academicYear)
-
-        val total = records.size
-        val present = records.count { it.status == AttendanceStatus.PRESENT }
-        val absent = records.count { it.status == AttendanceStatus.ABSENT }
-        val late = records.count { it.status == AttendanceStatus.LATE }
-        val leave = records.count { it.status == AttendanceStatus.LEAVE }
-
-        val pct = if (total > 0) {
-            ((present.toDouble() + (late.toDouble() * 0.5)) / total.toDouble()) * 100.0
-        } else {
-            100.0
-        }
-
-        return StudentAttendanceSummary(
-            studentId = student.id,
-            studentCode = student.studentCode,
-            studentName = student.name,
-            grade = student.gradeName,
-            className = student.className,
-            totalDays = total,
-            presentDays = present,
-            absentDays = absent,
-            lateDays = late,
-            leaveDays = leave,
-            attendancePercentage = pct
-        )
+        return calculateSummary(student, records)
     }
 
     fun calculateSummary(
         student: StudentEntity,
         records: List<AttendanceRecordEntity>
     ): StudentAttendanceSummary {
-        val studentRecords = records.filter { it.studentId == student.id }
-        val total = studentRecords.size
-        val present = studentRecords.count { it.status == AttendanceStatus.PRESENT }
-        val absent = studentRecords.count { it.status == AttendanceStatus.ABSENT }
-        val late = studentRecords.count { it.status == AttendanceStatus.LATE }
-        val leave = studentRecords.count { it.status == AttendanceStatus.LEAVE }
+        val studentRecords = records.filter { it.studentId == student.id && !it.isDeleted }
+        var total = 0.0
+        var present = 0.0
+        var absent = 0.0
+        var late = 0.0
+        var leave = 0.0
 
-        val pct = if (total > 0) {
-            ((present.toDouble() + (late.toDouble() * 0.5)) / total.toDouble()) * 100.0
+        studentRecords.groupBy { "${it.academicYear.trim().uppercase()}_${it.date.take(7)}" }
+            .values
+            .forEach { monthRecs ->
+                val monthlyRec = monthRecs
+                    .filter { com.example.data.local.entity.MonthlyAttendanceCodec.isMonthlySummary(it) }
+                    .maxByOrNull { it.updatedAt }
+                val decoded = monthlyRec?.let { com.example.data.local.entity.MonthlyAttendanceCodec.decode(it) }
+                if (decoded != null) {
+                    total += decoded.schoolDays
+                    present += decoded.presentDays
+                    absent += decoded.absentDays
+                    leave += decoded.leaveDays
+                } else {
+                    val hasDual = monthRecs.groupBy { it.date }.any { it.value.size > 1 }
+                    val div = if (hasDual) 2.0 else 1.0
+                    total += monthRecs.size / div
+                    present += monthRecs.count { it.status == AttendanceStatus.PRESENT } / div
+                    absent += monthRecs.count { it.status == AttendanceStatus.ABSENT } / div
+                    late += monthRecs.count { it.status == AttendanceStatus.LATE } / div
+                    leave += monthRecs.count { it.status == AttendanceStatus.LEAVE } / div
+                }
+            }
+
+        val pct = if (total > 0.0) {
+            ((present + (late * 0.5)) / total) * 100.0
         } else {
             100.0
         }
@@ -185,11 +184,11 @@ class AttendanceRepository(
             studentName = student.name,
             grade = student.gradeName,
             className = student.className,
-            totalDays = total,
-            presentDays = present,
-            absentDays = absent,
-            lateDays = late,
-            leaveDays = leave,
+            totalDays = total.roundToInt(),
+            presentDays = present.roundToInt(),
+            absentDays = absent.roundToInt(),
+            lateDays = late.roundToInt(),
+            leaveDays = leave.roundToInt(),
             attendancePercentage = pct
         )
     }
@@ -213,19 +212,20 @@ class AttendanceRepository(
         recordedBy: String
     ) {
         val prefix = getYearMonthPrefix(academicYear, monthName)
-        val parts = prefix.split("-")
-        val year = parts.getOrNull(0)?.toIntOrNull() ?: 2026
-        val month = parts.getOrNull(1)?.toIntOrNull() ?: 6
+        val summaryDate = "$prefix-01"
 
-        val weekdays = getWeekdaysForMonth(year, month, schoolDays)
         val existingRecords = attendanceDao.getAttendanceForClassMonthSync(academicYear, grade, className, prefix)
-        val existingByKey = existingRecords
+        val existingMonthlyByStudent = existingRecords
+            .filter { com.example.data.local.entity.MonthlyAttendanceCodec.isMonthlySummary(it) }
             .sortedBy { if (it.isDeleted) 1 else 0 }
-            .associateBy { "${it.studentId}_${it.date}_${it.session.name}" }
-        val reusedIds = mutableSetOf<Long>()
+            .associateBy { it.studentId }
+        val legacyDailyIds = existingRecords
+            .filter { !com.example.data.local.entity.MonthlyAttendanceCodec.isMonthlySummary(it) }
+            .map { it.id }
 
         val newRecords = mutableListOf<AttendanceRecordEntity>()
         val now = System.currentTimeMillis()
+        val dSchoolDays = schoolDays.toDouble().coerceAtLeast(0.0)
 
         for (input in inputs) {
             val studentObj = studentDao.getStudentById(input.studentId)
@@ -237,84 +237,60 @@ class AttendanceRepository(
                 "A"
             }
 
-            val totalSessions = (schoolDays * 2).coerceAtLeast(0)
-            val presentSessions = (input.presentDays * 2.0).roundToInt().coerceIn(0, totalSessions)
-            val leaveSessions = (input.leaveDays * 2.0).roundToInt().coerceIn(0, totalSessions - presentSessions)
+            val safePresent = input.presentDays.coerceIn(0.0, dSchoolDays)
+            val safeLeave = input.leaveDays.coerceIn(0.0, (dSchoolDays - safePresent).coerceAtLeast(0.0))
+            val safeAbsent = (dSchoolDays - safePresent - safeLeave).coerceAtLeast(0.0)
+            val encodedValue = com.example.data.local.entity.MonthlyAttendanceCodec.encode(
+                schoolDays = dSchoolDays,
+                presentDays = safePresent,
+                absentDays = safeAbsent,
+                leaveDays = safeLeave
+            )
+            val summaryStatus = if (safePresent >= safeAbsent) AttendanceStatus.PRESENT else AttendanceStatus.ABSENT
+            val existing = existingMonthlyByStudent[input.studentId]
 
-            var pRemaining = presentSessions
-            var lRemaining = leaveSessions
-
-            for (dateStr in weekdays) {
-                for (session in listOf(AttendanceSession.MORNING, AttendanceSession.EVENING)) {
-                    val status = when {
-                        pRemaining > 0 -> {
-                            pRemaining--
-                            AttendanceStatus.PRESENT
-                        }
-                        lRemaining > 0 -> {
-                            lRemaining--
-                            AttendanceStatus.LEAVE
-                        }
-                        else -> AttendanceStatus.ABSENT
-                    }
-
-                    val existing = existingByKey["${input.studentId}_${dateStr}_${session.name}"]
-                    if (existing != null) {
-                        reusedIds.add(existing.id)
-                    }
-
-                    // Optimization & safety: if this day+session is already stored identically and active, don't rewrite or mark dirty!
-                    if (existing != null &&
-                        !existing.isDeleted &&
-                        existing.status == status &&
-                        existing.className.equals(studentClass, ignoreCase = true) &&
-                        existing.grade.equals(grade, ignoreCase = true) &&
-                        existing.uuid.isNotBlank()
-                    ) {
-                        continue
-                    }
-
-                    val stableUuid = if (existing != null && existing.uuid.isNotBlank()) {
-                        existing.uuid
-                    } else {
-                        java.util.UUID.randomUUID().toString()
-                    }
-
-                    newRecords.add(
-                        AttendanceRecordEntity(
-                            id = existing?.id ?: 0L,
-                            academicYear = academicYear,
-                            date = dateStr,
-                            session = session,
-                            studentId = input.studentId,
-                            studentCode = input.studentCode,
-                            studentName = input.studentName,
-                            grade = grade,
-                            className = studentClass,
-                            status = status,
-                            recordedBy = recordedBy,
-                            recordedDateTime = now,
-                            uuid = stableUuid,
-                            updatedAt = now,
-                            isDirty = true,
-                            isDeleted = false
-                        )
-                    )
-                }
+            if (existing != null &&
+                !existing.isDeleted &&
+                existing.date == summaryDate &&
+                existing.session == AttendanceSession.MONTHLY &&
+                existing.value == encodedValue &&
+                existing.className.equals(studentClass, ignoreCase = true) &&
+                existing.grade.equals(grade, ignoreCase = true) &&
+                existing.uuid.isNotBlank()
+            ) {
+                continue
             }
+
+            val stableUuid = existing?.uuid?.takeIf { it.isNotBlank() }
+                ?: java.util.UUID.randomUUID().toString()
+
+            newRecords.add(
+                AttendanceRecordEntity(
+                    id = existing?.id ?: 0L,
+                    academicYear = academicYear,
+                    date = summaryDate,
+                    session = AttendanceSession.MONTHLY,
+                    studentId = input.studentId,
+                    studentCode = input.studentCode,
+                    studentName = input.studentName,
+                    grade = grade,
+                    className = studentClass,
+                    status = summaryStatus,
+                    value = encodedValue,
+                    recordedBy = recordedBy,
+                    recordedDateTime = now,
+                    uuid = stableUuid,
+                    updatedAt = now,
+                    isDirty = true,
+                    isDeleted = false
+                )
+            )
         }
 
-        // Soft-delete only leftover/out-of-schedule days for the students present in inputs (never wipe other students if filtered)
-        val inputStudentIds = inputs.map { it.studentId }.toSet()
-        for (oldRec in existingRecords) {
-            if (oldRec.studentId in inputStudentIds && oldRec.id !in reusedIds && !oldRec.isDeleted) {
-                newRecords.add(
-                    oldRec.copy(
-                        isDeleted = true,
-                        isDirty = true,
-                        updatedAt = now
-                    )
-                )
+        // Remove legacy 44-row daily-exploded rows for this class+month cleanly so Room stays 1 row/student/month
+        if (legacyDailyIds.isNotEmpty()) {
+            legacyDailyIds.chunked(500).forEach { chunk ->
+                attendanceDao.deleteAttendanceRecordsByIds(chunk)
             }
         }
 
@@ -325,6 +301,99 @@ class AttendanceRepository(
     }
 
     companion object {
+        private val compactionLock = kotlinx.coroutines.sync.Mutex()
+
+        /**
+         * One-time safe compaction: collapses legacy multi-row monthly attendance (>=10 daily/session rows per student-month)
+         * into compact 1-row-per-student-month MONTHLY records so Room & Supabase never bloat to 20k+ rows.
+         */
+        suspend fun compactLegacyMonthlyAttendanceIfNeeded(db: com.example.data.local.db.AppDatabase): Int {
+            return compactionLock.withLock {
+                val dao = db.attendanceDao()
+                if (!dao.hasLegacyExplodedMonthlyAttendance()) return@withLock 0
+
+                val allRecords = dao.getAllAttendanceRecordsSync()
+                val existingMonthlyKeys = allRecords
+                    .filter { !it.isDeleted && com.example.data.local.entity.MonthlyAttendanceCodec.isMonthlySummary(it) }
+                    .associateBy { "${it.studentId}_${it.academicYear.trim()}_${it.date.take(7)}" }
+
+                val dailyActiveGroups = allRecords
+                    .filter { !it.isDeleted && !com.example.data.local.entity.MonthlyAttendanceCodec.isMonthlySummary(it) && it.date.length >= 7 }
+                    .groupBy { "${it.studentId}_${it.academicYear.trim()}_${it.date.take(7)}" }
+
+                val toUpsert = mutableListOf<AttendanceRecordEntity>()
+                val toDeleteIds = mutableListOf<Long>()
+                val now = System.currentTimeMillis()
+
+                for ((key, recs) in dailyActiveGroups) {
+                    val hasExistingMonthly = existingMonthlyKeys.containsKey(key)
+                    if (!hasExistingMonthly && recs.size < 10) {
+                        continue // Keep small genuine Daily roll-call records intact
+                    }
+
+                    toDeleteIds.addAll(recs.map { it.id })
+                    if (hasExistingMonthly) {
+                        continue
+                    }
+
+                    val first = recs.first()
+                    val yearMonth = first.date.take(7)
+                    val schoolDays = recs.map { it.date }.distinct().size.toDouble().coerceAtLeast(1.0)
+                    val hasDual = recs.groupBy { it.date }.any { it.value.size > 1 }
+                    val div = if (hasDual) 2.0 else 1.0
+                    val presentDays = (recs.count { it.status == AttendanceStatus.PRESENT } / div).coerceIn(0.0, schoolDays)
+                    val leaveDays = (recs.count { it.status == AttendanceStatus.LEAVE } / div).coerceIn(0.0, (schoolDays - presentDays).coerceAtLeast(0.0))
+                    val absentDays = (schoolDays - presentDays - leaveDays).coerceAtLeast(0.0)
+                    val anyDirty = recs.any { it.isDirty }
+
+                    toUpsert.add(
+                        AttendanceRecordEntity(
+                            id = 0L,
+                            academicYear = first.academicYear,
+                            date = "$yearMonth-01",
+                            session = AttendanceSession.MONTHLY,
+                            studentId = first.studentId,
+                            studentCode = first.studentCode,
+                            studentName = first.studentName,
+                            grade = first.grade,
+                            className = first.className,
+                            status = if (presentDays >= absentDays) AttendanceStatus.PRESENT else AttendanceStatus.ABSENT,
+                            value = com.example.data.local.entity.MonthlyAttendanceCodec.encode(
+                                schoolDays = schoolDays,
+                                presentDays = presentDays,
+                                absentDays = absentDays,
+                                leaveDays = leaveDays
+                            ),
+                            recordedBy = first.recordedBy,
+                            recordedDateTime = recs.maxOfOrNull { it.recordedDateTime } ?: now,
+                            uuid = java.util.UUID.randomUUID().toString(),
+                            updatedAt = recs.maxOfOrNull { it.updatedAt } ?: now,
+                            isDirty = anyDirty,
+                            isDeleted = false
+                        )
+                    )
+                }
+
+                // Also prune local soft-deleted daily rows inside compacted months
+                val compactedKeys = toUpsert.map { "${it.studentId}_${it.academicYear.trim()}_${it.date.take(7)}" }.toSet() + existingMonthlyKeys.keys
+                allRecords.filter {
+                    it.isDeleted &&
+                        !com.example.data.local.entity.MonthlyAttendanceCodec.isMonthlySummary(it) &&
+                        "${it.studentId}_${it.academicYear.trim()}_${it.date.take(7)}" in compactedKeys
+                }.forEach { toDeleteIds.add(it.id) }
+
+                if (toDeleteIds.isNotEmpty()) {
+                    toDeleteIds.distinct().chunked(500).forEach { chunk ->
+                        dao.deleteAttendanceRecordsByIds(chunk)
+                    }
+                }
+                if (toUpsert.isNotEmpty()) {
+                    dao.insertOrUpdateAttendance(toUpsert)
+                }
+                android.util.Log.i("AttendanceRepository", "Compacted ${toDeleteIds.size} legacy rows into ${toUpsert.size} 1-row monthly records")
+                toUpsert.size
+            }
+        }
         fun getYearMonthPrefix(academicYear: String, monthName: String): String {
             val parts = academicYear.split("-", "/").mapNotNull { it.trim().toIntOrNull() }
             val startYear = parts.getOrNull(0) ?: java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)

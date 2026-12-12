@@ -45,7 +45,7 @@ ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS updated_at TIMEST
 ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN DEFAULT false;
 ALTER TABLE public.attendance_records ADD COLUMN IF NOT EXISTS is_dirty BOOLEAN DEFAULT false;
 
--- 3. DROP BLOCKING CHECK, NOT NULL & FOREIGN KEY CONSTRAINTS (Prevent sync failures if student id mapping differs)
+-- 3. DROP BLOCKING CHECK, UNIQUE, NOT NULL & FOREIGN KEY CONSTRAINTS (Prevent 23505 duplicate key & sync failures)
 DO $$
 DECLARE
     r RECORD;
@@ -53,14 +53,35 @@ BEGIN
     FOR r IN (
         SELECT constraint_name, table_name
         FROM information_schema.table_constraints
-        WHERE constraint_type IN ('CHECK', 'FOREIGN KEY')
+        WHERE constraint_type IN ('CHECK', 'FOREIGN KEY', 'UNIQUE')
           AND table_schema = 'public'
-          AND table_name = 'attendance_records'
+          AND table_name IN ('attendance_records', 'holistic_results', 'sgi_results', 'teacher_comments')
           AND constraint_name NOT LIKE '%_pkey'
           AND constraint_name NOT LIKE '%_uuid_%'
     ) LOOP
         BEGIN
             EXECUTE format('ALTER TABLE public.%I DROP CONSTRAINT IF EXISTS %I;', r.table_name, r.constraint_name);
+        EXCEPTION WHEN OTHERS THEN NULL;
+        END;
+    END LOOP;
+END $$;
+
+-- 3b. ALSO DROP NON-UUID UNIQUE INDEXES ON attendance_records (e.g. legacy unique index on student_id + date)
+DO $$
+DECLARE
+    idx RECORD;
+BEGIN
+    FOR idx IN (
+        SELECT indexname
+        FROM pg_indexes
+        WHERE schemaname = 'public'
+          AND tablename = 'attendance_records'
+          AND indexdef ILIKE '%UNIQUE%'
+          AND indexname NOT LIKE '%_pkey'
+          AND indexdef NOT ILIKE '%(uuid)%'
+    ) LOOP
+        BEGIN
+            EXECUTE format('DROP INDEX IF EXISTS public.%I;', idx.indexname);
         EXCEPTION WHEN OTHERS THEN NULL;
         END;
     END LOOP;
@@ -85,15 +106,22 @@ BEGIN
     END LOOP;
 END $$;
 
--- 4. ENSURE UNIQUE INDEX ON UUID FOR FAST ON_CONFLICT UPSERT
+-- 4. ENSURE UNIQUE INDEXES ON UUID FOR FAST ON_CONFLICT UPSERT
 CREATE UNIQUE INDEX IF NOT EXISTS attendance_records_uuid_idx ON public.attendance_records(uuid);
+CREATE UNIQUE INDEX IF NOT EXISTS holistic_results_uuid_idx ON public.holistic_results(uuid);
+CREATE UNIQUE INDEX IF NOT EXISTS sgi_results_uuid_idx ON public.sgi_results(uuid);
+CREATE UNIQUE INDEX IF NOT EXISTS teacher_comments_uuid_idx ON public.teacher_comments(uuid);
 
 -- 5. ENSURE ROW LEVEL SECURITY DISABLED / OPEN & FULL ACCESS PERMISSIONS
 ALTER TABLE public.attendance_records DISABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "Allow anon and auth sync on attendance_records" ON public.attendance_records;
 CREATE POLICY "Allow anon and auth sync on attendance_records" ON public.attendance_records FOR ALL USING (true) WITH CHECK (true);
 
-GRANT ALL ON TABLE public.attendance_records TO anon, authenticated, service_role;
+ALTER TABLE public.holistic_results DISABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sgi_results DISABLE ROW LEVEL SECURITY;
+ALTER TABLE public.teacher_comments DISABLE ROW LEVEL SECURITY;
+
+GRANT ALL ON TABLE public.attendance_records, public.holistic_results, public.sgi_results, public.teacher_comments TO anon, authenticated, service_role;
 GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated, service_role;
 
 NOTIFY pgrst, 'reload schema';

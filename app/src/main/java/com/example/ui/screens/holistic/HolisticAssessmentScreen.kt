@@ -550,7 +550,7 @@ fun HolisticAssessmentScreen(
                                         OutlinedTextField(
                                             value = positiveComments,
                                             onValueChange = { holisticViewModel.positiveComments.value = it },
-                                            label = { Text("Positive Strengths / Praise", fontSize = 11.sp) },
+                                            label = { Text("1. Student Strength (အားသာချက်)", fontSize = 11.sp) },
                                             modifier = Modifier.fillMaxWidth(),
                                             textStyle = LocalTextStyle.current.copy(fontSize = 12.sp),
                                             minLines = 2,
@@ -561,7 +561,7 @@ fun HolisticAssessmentScreen(
                                         OutlinedTextField(
                                             value = areasForImprovement,
                                             onValueChange = { holisticViewModel.areasForImprovement.value = it },
-                                            label = { Text("Areas for Improvement", fontSize = 11.sp) },
+                                            label = { Text("2. Areas for Improvement (တိုးတက်ရန်)", fontSize = 11.sp) },
                                             modifier = Modifier.fillMaxWidth(),
                                             textStyle = LocalTextStyle.current.copy(fontSize = 12.sp),
                                             minLines = 2,
@@ -572,7 +572,7 @@ fun HolisticAssessmentScreen(
                                         OutlinedTextField(
                                             value = generalComment,
                                             onValueChange = { holisticViewModel.generalComment.value = it },
-                                            label = { Text("General Remark / Feedback", fontSize = 11.sp) },
+                                            label = { Text("3. Teacher Comment (ဆရာ/မ မှတ်ချက်)", fontSize = 11.sp) },
                                             modifier = Modifier.fillMaxWidth(),
                                             textStyle = LocalTextStyle.current.copy(fontSize = 12.sp),
                                             minLines = 2,

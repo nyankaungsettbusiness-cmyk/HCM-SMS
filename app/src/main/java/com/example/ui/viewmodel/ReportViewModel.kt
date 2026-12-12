@@ -373,6 +373,7 @@ class ReportViewModel(private val repository: ReportRepository) : ViewModel() {
             try {
                 val existingComment = repository.getExistingTeacherComment(student.id, period, year)
                 val commentEntity = existingComment?.copy(
+                    areasForImprovement = parentSuggestion,
                     generalComment = teacherComment,
                     futureRecommendation = parentSuggestion,
                     updatedBy = "Teacher (AI Assisted)",
@@ -385,7 +386,7 @@ class ReportViewModel(private val repository: ReportRepository) : ViewModel() {
                     grade = student.gradeName,
                     className = student.className,
                     positiveComments = "",
-                    areasForImprovement = "",
+                    areasForImprovement = parentSuggestion,
                     generalComment = teacherComment,
                     futureRecommendation = parentSuggestion,
                     updatedBy = "Teacher (AI Assisted)",

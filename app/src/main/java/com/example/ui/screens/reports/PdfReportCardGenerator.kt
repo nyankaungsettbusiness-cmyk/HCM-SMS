@@ -1238,8 +1238,8 @@ object PdfReportCardGenerator {
     private fun drawCommentsAndSignatures(ctx: PdfRenderContext, data: GeneratedReportCardData) {
         val commentSections = listOf(
             Pair("6. Student Strength", data.teacherComments.positiveComments),
-            Pair("7. Teacher Comment", data.teacherComments.generalComment),
-            Pair("8. Parent Recommendation & Support", data.teacherComments.futureRecommendation)
+            Pair("7. Areas for Improvement", data.teacherComments.areasForImprovement.ifBlank { data.teacherComments.futureRecommendation }),
+            Pair("8. Teacher Comment", data.teacherComments.generalComment)
         )
 
         commentSections.forEach { (title, commentText) ->

@@ -292,24 +292,47 @@ class AttendanceViewModel(
             } else {
                 val studentRecs = recordsByStudent[student.id]
                 if (!studentRecs.isNullOrEmpty()) {
-                    val savedTotalDays = studentRecs.map { it.date }.distinct().size.coerceAtLeast(1).toDouble()
-                    val targetTotalDays = if (edits.isEmpty() && savedTotalDays > 0) savedTotalDays else dSchoolDays
+                    val monthlyRec = studentRecs
+                        .filter { com.example.data.local.entity.MonthlyAttendanceCodec.isMonthlySummary(it) }
+                        .maxByOrNull { it.updatedAt }
+                    val decoded = monthlyRec?.let { com.example.data.local.entity.MonthlyAttendanceCodec.decode(it) }
 
-                    val pCount = studentRecs.count { it.status == AttendanceStatus.PRESENT }
-                    val lCount = studentRecs.count { it.status == AttendanceStatus.LEAVE }
-                    val pDays = (pCount / 2.0).coerceAtMost(targetTotalDays)
-                    val lDays = (lCount / 2.0).coerceAtMost((targetTotalDays - pDays).coerceAtLeast(0.0))
-                    val aDays = (targetTotalDays - pDays - lDays).coerceAtLeast(0.0)
+                    if (decoded != null) {
+                        val targetTotalDays = if (edits.isEmpty() && decoded.schoolDays > 0.0) decoded.schoolDays else dSchoolDays
+                        val pDays = decoded.presentDays.coerceAtMost(targetTotalDays)
+                        val lDays = decoded.leaveDays.coerceAtMost((targetTotalDays - pDays).coerceAtLeast(0.0))
+                        val aDays = (targetTotalDays - pDays - lDays).coerceAtLeast(0.0)
+                        MonthlyStudentAttendanceInput(
+                            studentId = student.id,
+                            studentCode = student.studentCode,
+                            studentName = student.name,
+                            totalDays = targetTotalDays,
+                            presentDays = pDays,
+                            absentDays = aDays,
+                            leaveDays = lDays
+                        )
+                    } else {
+                        val savedTotalDays = studentRecs.map { it.date }.distinct().size.coerceAtLeast(1).toDouble()
+                        val targetTotalDays = if (edits.isEmpty() && savedTotalDays > 0) savedTotalDays else dSchoolDays
 
-                    MonthlyStudentAttendanceInput(
-                        studentId = student.id,
-                        studentCode = student.studentCode,
-                        studentName = student.name,
-                        totalDays = targetTotalDays,
-                        presentDays = pDays,
-                        absentDays = aDays,
-                        leaveDays = lDays
-                    )
+                        val hasDual = studentRecs.groupBy { it.date }.any { it.value.size > 1 }
+                        val div = if (hasDual) 2.0 else 1.0
+                        val pCount = studentRecs.count { it.status == AttendanceStatus.PRESENT }
+                        val lCount = studentRecs.count { it.status == AttendanceStatus.LEAVE }
+                        val pDays = (pCount / div).coerceAtMost(targetTotalDays)
+                        val lDays = (lCount / div).coerceAtMost((targetTotalDays - pDays).coerceAtLeast(0.0))
+                        val aDays = (targetTotalDays - pDays - lDays).coerceAtLeast(0.0)
+
+                        MonthlyStudentAttendanceInput(
+                            studentId = student.id,
+                            studentCode = student.studentCode,
+                            studentName = student.name,
+                            totalDays = targetTotalDays,
+                            presentDays = pDays,
+                            absentDays = aDays,
+                            leaveDays = lDays
+                        )
+                    }
                 } else {
                     MonthlyStudentAttendanceInput(
                         studentId = student.id,
@@ -357,7 +380,11 @@ class AttendanceViewModel(
         viewModelScope.launch {
             monthlyRecordsForClass.collect { records ->
                 if (records.isNotEmpty()) {
-                    val distinctDays = records.map { it.date }.distinct().size
+                    val monthlyDecoded = records
+                        .filter { com.example.data.local.entity.MonthlyAttendanceCodec.isMonthlySummary(it) }
+                        .mapNotNull { com.example.data.local.entity.MonthlyAttendanceCodec.decode(it) }
+                        .maxOfOrNull { it.schoolDays.toInt() }
+                    val distinctDays = monthlyDecoded ?: records.map { it.date }.distinct().size
                     if (distinctDays > 0) {
                         _monthSchoolDaysMap.value = _monthSchoolDaysMap.value + (_selectedMonth.value to distinctDays)
                         if (_monthlyEdits.value.isEmpty()) {

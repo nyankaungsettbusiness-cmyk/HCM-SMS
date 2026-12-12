@@ -784,17 +784,17 @@ fun KindergartenReportCardSkeleton(
                 }
             }
 
-            // 7. Student Strength
+            // 6. Student Strength
             PrintSectionTitle(title = "6. Student Strength")
             PrintTextBox(text = data.teacherComments.positiveComments)
 
-            // 8. Teacher Comment
-            PrintSectionTitle(title = "7. Teacher Comment")
-            PrintTextBox(text = data.teacherComments.generalComment)
+            // 7. Areas for Improvement
+            PrintSectionTitle(title = "7. Areas for Improvement")
+            PrintTextBox(text = data.teacherComments.areasForImprovement.ifBlank { data.teacherComments.futureRecommendation })
 
-            // 9. Parent Support / Recommendation
-            PrintSectionTitle(title = "8. Parent Recommendation & Support")
-            PrintTextBox(text = data.teacherComments.futureRecommendation)
+            // 8. Teacher Comment
+            PrintSectionTitle(title = "8. Teacher Comment")
+            PrintTextBox(text = data.teacherComments.generalComment)
 
             Spacer(modifier = Modifier.weight(1f, fill = false))
 

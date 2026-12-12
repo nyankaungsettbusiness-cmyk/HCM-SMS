@@ -77,7 +77,7 @@ import kotlinx.coroutines.launch
         SyncMetadataEntity::class,
         ExamQuestionBlueprintEntity::class
     ],
-    version = 23,
+    version = 24,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -357,6 +357,16 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_23_24 = object : Migration(23, 24) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                try {
+                    db.execSQL("ALTER TABLE attendance_records ADD COLUMN value TEXT NOT NULL DEFAULT ''")
+                } catch (e: Exception) {
+                    // Ignored if column already exists
+                }
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -364,7 +374,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "hcm_sms_database.db"
                 )
-                    .addMigrations(MIGRATION_15_16, MIGRATION_17_18, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23)
+                    .addMigrations(MIGRATION_15_16, MIGRATION_17_18, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24)
                     .addCallback(DatabaseCallback(context.applicationContext))
                     .fallbackToDestructiveMigration()
                     .build()
@@ -458,6 +468,13 @@ abstract class AppDatabase : RoomDatabase() {
                         dbWriter.execSQL("UPDATE school_settings SET updatedAt = 0 WHERE (schoolName IN ('Hein Chan Myae', 'Hein Chan Myae Private School') OR address IN ('Yangon, Myanmar', 'No. 123, Pyay Road, Kamayut, Yangon')) AND isDirty = 0")
                     } catch (sqlEx: Exception) {
                         // Safe ignore if tables are in creation
+                    }
+
+                    // Compact legacy 44-row/month exploded monthly attendance into 1 row/student/month
+                    try {
+                        com.example.data.repository.AttendanceRepository.compactLegacyMonthlyAttendanceIfNeeded(database)
+                    } catch (compactEx: Exception) {
+                        android.util.Log.e("AppDatabase", "Attendance compaction note: ${compactEx.message}")
                     }
                 } catch (e: Exception) {
                     e.printStackTrace()

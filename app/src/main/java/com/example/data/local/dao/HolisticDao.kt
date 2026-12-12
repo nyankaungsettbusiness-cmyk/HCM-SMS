@@ -59,6 +59,15 @@ interface HolisticDao {
     @Query("SELECT * FROM holistic_results WHERE isDirty = 1 LIMIT :limit")
     suspend fun getHolisticResultsForSync(limit: Int = 300): List<HolisticResultEntity>
 
+    @Query("SELECT * FROM holistic_results WHERE isDirty = 1 AND id > :afterId ORDER BY id ASC LIMIT :limit")
+    suspend fun getHolisticResultsForSyncAfter(afterId: Long, limit: Int = 250): List<HolisticResultEntity>
+
+    @Query("SELECT COUNT(*) FROM holistic_results WHERE isDirty = 1")
+    suspend fun getDirtyHolisticResultsCount(): Int
+
+    @Query("UPDATE holistic_results SET isDirty = 0 WHERE id IN (:ids)")
+    suspend fun markHolisticResultsBatchSynced(ids: List<Long>)
+
     @Query("SELECT * FROM holistic_results WHERE uuid = :uuid LIMIT 1")
     suspend fun getHolisticResultByUuid(uuid: String): HolisticResultEntity?
 
@@ -106,6 +115,15 @@ interface HolisticDao {
     @Query("SELECT * FROM sgi_results WHERE isDirty = 1 LIMIT :limit")
     suspend fun getSgiResultsForSync(limit: Int = 300): List<SgiResultEntity>
 
+    @Query("SELECT * FROM sgi_results WHERE isDirty = 1 AND id > :afterId ORDER BY id ASC LIMIT :limit")
+    suspend fun getSgiResultsForSyncAfter(afterId: Long, limit: Int = 250): List<SgiResultEntity>
+
+    @Query("SELECT COUNT(*) FROM sgi_results WHERE isDirty = 1")
+    suspend fun getDirtySgiResultsCount(): Int
+
+    @Query("UPDATE sgi_results SET isDirty = 0 WHERE id IN (:ids)")
+    suspend fun markSgiResultsBatchSynced(ids: List<Long>)
+
     @Query("SELECT * FROM sgi_results WHERE uuid = :uuid LIMIT 1")
     suspend fun getSgiResultByUuid(uuid: String): SgiResultEntity?
 
@@ -124,6 +142,18 @@ interface HolisticDao {
 
     @Query("SELECT * FROM teacher_comments WHERE isDirty = 1 LIMIT :limit")
     suspend fun getTeacherCommentsForSync(limit: Int = 300): List<TeacherCommentEntity>
+
+    @Query("SELECT * FROM teacher_comments WHERE isDirty = 1 AND id > :afterId ORDER BY id ASC LIMIT :limit")
+    suspend fun getTeacherCommentsForSyncAfter(afterId: Long, limit: Int = 250): List<TeacherCommentEntity>
+
+    @Query("SELECT COUNT(*) FROM teacher_comments WHERE isDirty = 1")
+    suspend fun getDirtyTeacherCommentsCount(): Int
+
+    @Query("UPDATE teacher_comments SET isDirty = 0 WHERE id IN (:ids)")
+    suspend fun markTeacherCommentsBatchSynced(ids: List<Long>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertOrUpdateTeacherComments(comments: List<TeacherCommentEntity>)
 
     @Query("SELECT * FROM teacher_comments WHERE uuid = :uuid LIMIT 1")
     suspend fun getTeacherCommentByUuid(uuid: String): TeacherCommentEntity?

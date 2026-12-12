@@ -232,7 +232,7 @@ fun AiReportCommentReviewDialog(
                             ) {
                                 Icon(Icons.Default.FamilyRestroom, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                                 Text(
-                                    text = "2. Parent Support Suggestion (မိဘများသို့ အကြံပြုချက်)",
+                                    text = "2. Areas for Improvement / Next Steps (တိုးတက်ရန်နှင့် အကြံပြုချက်)",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp
                                 )

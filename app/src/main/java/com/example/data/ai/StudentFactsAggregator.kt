@@ -196,21 +196,55 @@ class StudentFactsAggregator(
             passStatus = if (overallAvg >= 40.0) "PASSED" else "FAILED"
         )
 
-        // 4. Attendance Summary
-        val studentAttendance = attendanceRecords.filter {
-            it.studentId == student.id && (academicYear.isBlank() || it.academicYear.equals(academicYear, ignoreCase = true))
+        // 4. Attendance Summary (reuse ReportGeneratorEngine cumulative/monthly summary so MONTHLY 1-row records are exact)
+        val reportAtt = reportData?.attendanceSummary
+        val totalDays: Int
+        val presentPct: Double
+        val absentPct: Double
+        val latePct: Double
+        val hasAttendance: Boolean
+
+        if (reportAtt != null && (reportAtt.cumulativeTotalDays > 0 || reportAtt.monthTotalDays > 0)) {
+            val useCum = reportAtt.cumulativeTotalDays > 0
+            totalDays = if (useCum) reportAtt.cumulativeTotalDays else reportAtt.monthTotalDays
+            val pDays = if (useCum) reportAtt.cumulativePresentDays else reportAtt.monthPresentDays
+            val aDays = if (useCum) reportAtt.cumulativeAbsentDays else reportAtt.monthAbsentDays
+            hasAttendance = totalDays > 0
+            presentPct = if (useCum) reportAtt.cumulativePercentage else reportAtt.monthAttendancePercentage
+            absentPct = if (hasAttendance) (aDays.toDouble() / totalDays) * 100.0 else 0.0
+            latePct = (100.0 - presentPct - absentPct).coerceAtLeast(0.0)
+        } else {
+            val studentAttendance = attendanceRecords.filter {
+                !it.isDeleted && it.studentId == student.id && (academicYear.isBlank() || it.academicYear.equals(academicYear, ignoreCase = true))
+            }
+            var totalD = 0.0
+            var presentD = 0.0
+            var lateD = 0.0
+            var absentD = 0.0
+            studentAttendance.groupBy { it.date.take(7) }.values.forEach { monthGroup ->
+                val monthlyRec = monthGroup
+                    .filter { com.example.data.local.entity.MonthlyAttendanceCodec.isMonthlySummary(it) }
+                    .maxByOrNull { it.updatedAt }
+                val decoded = monthlyRec?.let { com.example.data.local.entity.MonthlyAttendanceCodec.decode(it) }
+                if (decoded != null) {
+                    totalD += decoded.schoolDays
+                    presentD += decoded.presentDays
+                    absentD += decoded.absentDays + decoded.leaveDays
+                } else {
+                    val hasDual = monthGroup.groupBy { it.date }.any { it.value.size > 1 }
+                    val div = if (hasDual) 2.0 else 1.0
+                    totalD += monthGroup.size / div
+                    presentD += monthGroup.count { it.status == AttendanceStatus.PRESENT } / div
+                    lateD += monthGroup.count { it.status == AttendanceStatus.LATE } / div
+                    absentD += monthGroup.count { it.status == AttendanceStatus.ABSENT || it.status == AttendanceStatus.LEAVE } / div
+                }
+            }
+            totalDays = totalD.roundToInt()
+            hasAttendance = totalD > 0.0
+            presentPct = if (hasAttendance) (((presentD + lateD) / totalD) * 100.0) else 0.0
+            absentPct = if (hasAttendance) ((absentD / totalD) * 100.0) else 0.0
+            latePct = if (hasAttendance) ((lateD / totalD) * 100.0) else 0.0
         }
-        val totalDays = studentAttendance.size
-        val hasAttendance = totalDays > 0
-
-        val presentDays = studentAttendance.count { it.status == AttendanceStatus.PRESENT }
-        val lateDays = studentAttendance.count { it.status == AttendanceStatus.LATE }
-        val absentDays = studentAttendance.count { it.status == AttendanceStatus.ABSENT || it.status == AttendanceStatus.LEAVE }
-        val presentAndLate = presentDays + lateDays
-
-        val presentPct = if (hasAttendance) ((presentAndLate.toDouble() / totalDays) * 100.0) else 0.0
-        val absentPct = if (hasAttendance) ((absentDays.toDouble() / totalDays) * 100.0) else 0.0
-        val latePct = if (hasAttendance) ((lateDays.toDouble() / totalDays) * 100.0) else 0.0
 
         val attendanceStatusDesc = when {
             !hasAttendance -> "No attendance records recorded for this academic year."

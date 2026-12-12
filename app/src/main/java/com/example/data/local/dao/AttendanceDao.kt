@@ -73,6 +73,18 @@ interface AttendanceDao {
     @Query("DELETE FROM attendance_records WHERE academicYear = :academicYear AND grade = :grade AND (:className = 'All' OR className = :className) AND date LIKE :datePrefix || '%'")
     suspend fun deleteAttendanceForClassMonth(academicYear: String, grade: String, className: String, datePrefix: String)
 
+    @Query("DELETE FROM attendance_records WHERE studentId = :studentId AND academicYear = :academicYear AND date LIKE :datePrefix || '%' AND session != 'MONTHLY'")
+    suspend fun deleteDailyAttendanceForStudentMonth(studentId: Long, academicYear: String, datePrefix: String)
+
+    @Query("DELETE FROM attendance_records WHERE academicYear = :academicYear AND grade = :grade AND (:className = 'All' OR className = :className) AND date LIKE :datePrefix || '%' AND session != 'MONTHLY'")
+    suspend fun deleteDailyAttendanceForClassMonth(academicYear: String, grade: String, className: String, datePrefix: String)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM attendance_records WHERE session != 'MONTHLY' AND isDeleted = 0 GROUP BY studentId, academicYear, substr(date, 1, 7) HAVING COUNT(*) >= 10 LIMIT 1)")
+    suspend fun hasLegacyExplodedMonthlyAttendance(): Boolean
+
+    @Query("SELECT * FROM attendance_records WHERE session != 'MONTHLY' AND isDeleted = 0 ORDER BY studentId ASC, date ASC")
+    suspend fun getNonMonthlyActiveAttendance(): List<AttendanceRecordEntity>
+
     @Query("DELETE FROM attendance_records WHERE id = :id")
     suspend fun deleteAttendanceRecordById(id: Long)
 
