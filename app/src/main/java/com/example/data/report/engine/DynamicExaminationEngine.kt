@@ -195,12 +195,19 @@ object DynamicExaminationEngine {
         "december", "january", "february", "march", "april", "may"
     )
 
+    fun monthOrderIndex(periodText: String): Int {
+        val t = periodText.trim().lowercase()
+        if (t.isBlank()) return -1
+        val exact = ACADEMIC_MONTH_ORDER.indexOfFirst { t == it || t.startsWith(it.take(3)) }
+        if (exact >= 0) return exact
+        val partial = ACADEMIC_MONTH_ORDER.indexOfFirst { t.contains(it) || t.contains(it.take(3)) }
+        return partial
+    }
+
     private fun monthOrderIndex(asm: AssessmentEntity): Int {
-        val m = asm.month.trim().lowercase()
-        val n = asm.assessmentName.trim().lowercase()
-        val idxM = ACADEMIC_MONTH_ORDER.indexOfFirst { m == it || m.startsWith(it.take(3)) }
+        val idxM = monthOrderIndex(asm.month)
         if (idxM >= 0) return idxM
-        val idxN = ACADEMIC_MONTH_ORDER.indexOfFirst { n.contains(it) || n.contains(it.take(3)) }
+        val idxN = monthOrderIndex(asm.assessmentName)
         return if (idxN >= 0) idxN else 99
     }
 
