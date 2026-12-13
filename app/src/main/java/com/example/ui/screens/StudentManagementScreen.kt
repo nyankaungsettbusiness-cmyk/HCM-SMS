@@ -926,7 +926,7 @@ fun AddEditStudentDialog(
     var dob by remember(student) { mutableStateOf(student?.dateOfBirth?.ifBlank { "$defaultBirthYear-06-01" } ?: "$defaultBirthYear-06-01") }
     var stream by remember(student) { mutableStateOf(student?.stream ?: if (SchoolPolicy.isHighSchool(gradeName)) "STEAMS-1" else "") }
     var className by remember(student) { mutableStateOf(student?.className ?: "A") }
-    var rollNumber by remember(student) { mutableStateOf(student?.rollNumber?.toString() ?: "1") }
+    var rollNumber by remember(student) { mutableStateOf(student?.rollNumber?.takeIf { it > 0 }?.toString() ?: "") }
     var photoUrl by remember(student) { mutableStateOf(student?.photoUrl ?: "") }
     var studentNrc by remember(student) { mutableStateOf(student?.studentNrc ?: "") }
     var fatherName by remember(student) { mutableStateOf(student?.fatherName ?: "") }
@@ -1142,8 +1142,9 @@ fun AddEditStudentDialog(
 
                         OutlinedTextField(
                             value = rollNumber,
-                            onValueChange = { rollNumber = it },
-                            label = { Text("Roll #", fontSize = 12.sp) },
+                            onValueChange = { rollNumber = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("Roll # (Auto)", fontSize = 11.sp) },
+                            placeholder = { Text("Auto", fontSize = 12.sp) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             modifier = Modifier.weight(0.9f),
                             textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp)
@@ -1289,7 +1290,7 @@ fun AddEditStudentDialog(
                                 dateOfBirth = dob,
                                 gradeName = gradeName,
                                 className = className,
-                                rollNumber = rollNumber.toIntOrNull() ?: 1,
+                                rollNumber = rollNumber.toIntOrNull()?.takeIf { it > 0 } ?: 0,
                                 parentName = computedParentName,
                                 phone = phone,
                                 secondaryPhone = secondaryPhone,

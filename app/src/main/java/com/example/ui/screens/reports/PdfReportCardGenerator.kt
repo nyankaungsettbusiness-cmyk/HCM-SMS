@@ -59,15 +59,18 @@ object PdfReportCardGenerator {
     private const val CONTENT_WIDTH = 523f // 559 - 36
     private const val MAX_BOTTOM_Y = 750f
 
-    // Brand Colors
-    private val COLOR_PRIMARY = Color.rgb(30, 58, 95)        // #1E3A5F Navy Blue
-    private val COLOR_ORANGE = Color.rgb(242, 140, 40)       // #F28C28 School Orange
-    private val COLOR_TEXT_DARK = Color.rgb(17, 24, 39)      // #111827
-    private val COLOR_TEXT_MUTED = Color.rgb(75, 85, 99)     // #4B5563
-    private val COLOR_BORDER_LIGHT = Color.rgb(209, 213, 219) // #D1D5DB (Light Gray 0.5pt)
+    // Brand Colors — Royal Navy & Warm Gold Executive Theme
+    private val COLOR_PRIMARY = Color.rgb(27, 54, 93)           // #1B365D Royal Navy
+    private val COLOR_PRIMARY_SOFT = Color.rgb(43, 76, 126)     // #2B4C7E Secondary Navy
+    private val COLOR_ORANGE = Color.rgb(197, 155, 39)          // #C59B27 Warm Academic Gold
+    private val COLOR_TINT_BG = Color.rgb(244, 247, 251)        // #F4F7FB Ice Tint Banner
+    private val COLOR_ZEBRA_BG = Color.rgb(248, 250, 252)       // #F8FAFC Subtle Zebra Striping
+    private val COLOR_TEXT_DARK = Color.rgb(15, 23, 42)         // #0F172A Deep Charcoal Ink
+    private val COLOR_TEXT_MUTED = Color.rgb(71, 85, 105)       // #475569 Slate Gray
+    private val COLOR_BORDER_LIGHT = Color.rgb(203, 213, 225)   // #CBD5E1 Hairline Border
     private val COLOR_WHITE = Color.WHITE
-    private val COLOR_DISTINCTION_GREEN = Color.rgb(46, 125, 50) // #2E7D32 Green
-    private val COLOR_FAIL_RED = Color.rgb(198, 40, 40)          // #C62828 Red
+    private val COLOR_DISTINCTION_GREEN = Color.rgb(21, 128, 61) // #15803D Emerald Distinction
+    private val COLOR_FAIL_RED = Color.rgb(185, 28, 28)          // #B91C1C Crimson Fail
 
     fun getScoreColor(
         score: Double?,
@@ -209,75 +212,89 @@ object PdfReportCardGenerator {
         drawCommentsAndSignatures(ctx, data)
     }
 
-    // 1. Header Layout
+    // 1. Executive School Letterhead Banner
     private fun drawHeader(ctx: PdfRenderContext, data: GeneratedReportCardData) {
         val canvas = ctx.canvas
         val curY = ctx.curY
 
         if (canvas != null) {
+            val headerH = 66f
+            val bannerPaint = Paint().apply {
+                color = COLOR_TINT_BG
+                style = Paint.Style.FILL
+            }
+            val topNavyPaint = Paint().apply {
+                color = COLOR_PRIMARY
+                style = Paint.Style.FILL
+            }
+            val goldAccentPaint = Paint().apply {
+                color = COLOR_ORANGE
+                style = Paint.Style.FILL
+            }
+            val borderPaint = Paint().apply {
+                color = COLOR_BORDER_LIGHT
+                style = Paint.Style.STROKE
+                strokeWidth = 0.7f
+                isAntiAlias = true
+            }
             val schoolNamePaint = TextPaint().apply {
                 color = COLOR_PRIMARY
-                textSize = 18f
+                textSize = 15.5f
                 isFakeBoldText = true
-                textAlign = Paint.Align.CENTER
                 isAntiAlias = true
             }
-
             val mottoPaint = TextPaint().apply {
                 color = COLOR_ORANGE
-                textSize = 10f
+                textSize = 9.0f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.ITALIC)
-                textAlign = Paint.Align.CENTER
                 isAntiAlias = true
             }
-
-            val reportTitlePaint = TextPaint().apply {
-                color = COLOR_PRIMARY
-                textSize = 14f
+            val pillTextPaint = TextPaint().apply {
+                color = COLOR_WHITE
+                textSize = 8.5f
                 isFakeBoldText = true
-                textAlign = Paint.Align.CENTER
                 isAntiAlias = true
             }
-
             val metaPaint = TextPaint().apply {
-                color = COLOR_TEXT_MUTED
-                textSize = 10f
-                isFakeBoldText = true
-                textAlign = Paint.Align.CENTER
-                isAntiAlias = true
-            }
-
-            val navyLinePaint = Paint().apply {
                 color = COLOR_PRIMARY
-                strokeWidth = 0.8f
+                textSize = 9.0f
+                isFakeBoldText = true
+                textAlign = Paint.Align.RIGHT
                 isAntiAlias = true
             }
 
-            drawSchoolLogo(ctx, canvas, MARGIN_LEFT, curY)
+            canvas.drawRect(MARGIN_LEFT, curY, MARGIN_RIGHT, curY + headerH, bannerPaint)
+            canvas.drawRect(MARGIN_LEFT, curY, MARGIN_RIGHT, curY + headerH, borderPaint)
+            canvas.drawRect(MARGIN_LEFT, curY, MARGIN_RIGHT, curY + 3.2f, topNavyPaint)
+            canvas.drawRect(MARGIN_LEFT, curY + 3.2f, MARGIN_RIGHT, curY + 4.7f, goldAccentPaint)
 
-            val cx = PAGE_WIDTH / 2f
+            drawSchoolLogo(ctx, canvas, MARGIN_LEFT + 10f, curY + 13f)
 
-            canvas.drawText("HEIN CHAN MYAE PRIVATE SCHOOL", cx, curY + 14f, schoolNamePaint)
-            canvas.drawText("Grow with Character, Learn with Curiosity, Lead with Discipline", cx, curY + 28f, mottoPaint)
+            val textStartX = MARGIN_LEFT + 56f
+            canvas.drawText("HEIN CHAN MYAE PRIVATE SCHOOL", textStartX, curY + 23f, schoolNamePaint)
+            canvas.drawText("Grow with Character, Learn with Curiosity, Lead with Discipline", textStartX, curY + 36f, mottoPaint)
 
             val reportTitle = when {
                 data.gradeName.equals("KG", ignoreCase = true) || data.ruleResult.selectedTemplate.name.contains("KINDERGARTEN", ignoreCase = true) ->
-                    "Kindergarten Progress Report Card"
+                    "KINDERGARTEN PROGRESS REPORT CARD"
                 data.gradeName.contains("G1") || data.gradeName.contains("G2") || data.gradeName.contains("G3") || data.gradeName.contains("G4") || data.gradeName.contains("G5") ->
-                    "Primary Progress Report Card"
+                    "PRIMARY PROGRESS REPORT CARD"
                 data.gradeName.contains("G6") || data.gradeName.contains("G7") || data.gradeName.contains("G8") || data.gradeName.contains("G9") ->
-                    "Secondary Progress Report Card"
+                    "SECONDARY PROGRESS REPORT CARD"
                 else ->
-                    "${data.gradeName} Progress Report Card"
+                    "${data.gradeName.uppercase()} PROGRESS REPORT CARD"
             }
-            canvas.drawText(reportTitle, cx, curY + 44f, reportTitlePaint)
 
-            canvas.drawText("Academic Year: ${data.academicYear}    |    Report Month: ${data.selectedMonth}", cx, curY + 58f, metaPaint)
+            val pillW = pillTextPaint.measureText(reportTitle) + 14f
+            val pillTop = curY + 43f
+            val pillRect = RectF(textStartX, pillTop, textStartX + pillW, pillTop + 15f)
+            canvas.drawRoundRect(pillRect, 3f, 3f, topNavyPaint)
+            canvas.drawText(reportTitle, textStartX + 7f, pillTop + 10.5f, pillTextPaint)
 
-            canvas.drawLine(MARGIN_LEFT, curY + 68f, MARGIN_RIGHT, curY + 68f, navyLinePaint)
+            canvas.drawText("${data.academicYear}  •  ${data.selectedMonth}", MARGIN_RIGHT - 10f, pillTop + 10.5f, metaPaint)
         }
 
-        ctx.curY += 80f
+        ctx.curY += 76f
     }
 
     // 2. Student Information
@@ -322,7 +339,18 @@ object PdfReportCardGenerator {
             val curY = drawSectionHeaderBar(canvas, "1. Student Information", startY)
 
             val infoBoxTop = curY
-
+            val tintPaint = Paint().apply {
+                color = COLOR_TINT_BG
+                style = Paint.Style.FILL
+            }
+            val zebraPaint = Paint().apply {
+                color = COLOR_ZEBRA_BG
+                style = Paint.Style.FILL
+            }
+            canvas.drawRect(MARGIN_LEFT, infoBoxTop, MARGIN_RIGHT, infoBoxTop + infoRowHeight, tintPaint)
+            if (hasDetailedParents) {
+                canvas.drawRect(MARGIN_LEFT, infoBoxTop + (infoRowHeight * 2), MARGIN_RIGHT, infoBoxTop + infoBoxHeight, zebraPaint)
+            }
             canvas.drawRect(MARGIN_LEFT, infoBoxTop, MARGIN_RIGHT, infoBoxTop + infoBoxHeight, borderPaint)
 
             val halfWidth = CONTENT_WIDTH / 2f
@@ -408,11 +436,16 @@ object PdfReportCardGenerator {
             }
 
             val tableHeaderPaint = TextPaint().apply {
-                color = COLOR_PRIMARY
-                textSize = 10f
+                color = COLOR_WHITE
+                textSize = 9.5f
                 isFakeBoldText = true
                 textAlign = Paint.Align.CENTER
                 isAntiAlias = true
+            }
+
+            val headerBgPaint = Paint().apply {
+                color = COLOR_PRIMARY
+                style = Paint.Style.FILL
             }
 
             val tableCellTextPaint = TextPaint().apply {
@@ -437,6 +470,7 @@ object PdfReportCardGenerator {
             val attRowHeight = 22f
             val attBoxHeight = attHeaderHeight + attRowHeight
 
+            canvas.drawRect(MARGIN_LEFT, attBoxTop, MARGIN_RIGHT, attBoxTop + attHeaderHeight, headerBgPaint)
             canvas.drawRect(MARGIN_LEFT, attBoxTop, MARGIN_RIGHT, attBoxTop + attBoxHeight, borderPaint)
 
             val attCols = listOf("Total Days", "Present Days", "Absent Days", "Leave Days", "Attendance %")
@@ -444,9 +478,9 @@ object PdfReportCardGenerator {
 
             attCols.forEachIndexed { i, title ->
                 val cellCx = MARGIN_LEFT + (i + 0.5f) * attColWidth
-                canvas.drawText(title, cellCx, attBoxTop + 14f, tableHeaderPaint)
+                canvas.drawText(title, cellCx, attBoxTop + 13.5f, tableHeaderPaint)
                 if (i > 0) {
-                    canvas.drawLine(MARGIN_LEFT + i * attColWidth, attBoxTop, MARGIN_LEFT + i * attColWidth, attBoxTop + attBoxHeight, innerLinePaint)
+                    canvas.drawLine(MARGIN_LEFT + i * attColWidth, attBoxTop + attHeaderHeight, MARGIN_LEFT + i * attColWidth, attBoxTop + attBoxHeight, innerLinePaint)
                 }
             }
 
@@ -463,22 +497,16 @@ object PdfReportCardGenerator {
         ctx.curY = startY + secHeight
     }
 
-    // 4. Student Growth Index (SGI)
+    // 4. Student Growth Index (SGI) — Executive 4-Card KPI Strip
     private fun drawSgi(ctx: PdfRenderContext, data: GeneratedReportCardData) {
-        val secHeight = 22f + 22f
+        val cardH = 32f
+        val secHeight = 22f + cardH + 10f
         ctx.ensureSpace(secHeight)
 
         val canvas = ctx.canvas
         val startY = ctx.curY
 
         if (canvas != null) {
-            val sgiLinePaint = TextPaint().apply {
-                color = COLOR_PRIMARY
-                textSize = 10f
-                isFakeBoldText = true
-                isAntiAlias = true
-            }
-
             val curY = drawSectionHeaderBar(canvas, "3. Student Growth Index (SGI)", startY)
 
             val hasAtt = data.attendanceSummary.monthTotalDays > 0
@@ -502,10 +530,34 @@ object PdfReportCardGenerator {
             val sgiAcadStr = if (acadPct != null) "$acadPct%" else "-"
             val sgiAttStr = if (attPct != null) "$attPct%" else "-"
             val sgiHcmStr = if (hcmPct != null) "$hcmPct%" else "-"
-            val sgiOverallStr = if (sgiOverallPct != null) "$sgiOverallPct%" else "-"
+            val finalOverallStr = if (sgiOverallPct != null) "$sgiOverallPct%" else "-"
 
-            val sgiTextLine = "SGI | Academic: $sgiAcadStr | Attendance: $sgiAttStr | HCM: $sgiHcmStr | Overall: $sgiOverallStr"
-            canvas.drawText(sgiTextLine, MARGIN_LEFT + 6f, curY + 13f, sgiLinePaint)
+            val cards = listOf(
+                Triple("Academic (40%)", sgiAcadStr, false),
+                Triple("Attendance (30%)", sgiAttStr, false),
+                Triple("HCM Holistic (30%)", sgiHcmStr, false),
+                Triple("Overall SGI", finalOverallStr, true)
+            )
+            val gap = 8f
+            val cardW = (CONTENT_WIDTH - gap * 3f) / 4f
+            val softFill = Paint().apply { color = COLOR_TINT_BG; style = Paint.Style.FILL }
+            val darkFill = Paint().apply { color = COLOR_PRIMARY; style = Paint.Style.FILL }
+            val softBorder = Paint().apply { color = COLOR_BORDER_LIGHT; style = Paint.Style.STROKE; strokeWidth = 0.6f; isAntiAlias = true }
+            val goldBorder = Paint().apply { color = COLOR_ORANGE; style = Paint.Style.STROKE; strokeWidth = 1.0f; isAntiAlias = true }
+            val lblSoft = TextPaint().apply { color = COLOR_TEXT_MUTED; textSize = 7.8f; isFakeBoldText = true; textAlign = Paint.Align.CENTER; isAntiAlias = true }
+            val lblDark = TextPaint().apply { color = Color.rgb(254, 243, 199); textSize = 7.8f; isFakeBoldText = true; textAlign = Paint.Align.CENTER; isAntiAlias = true }
+            val valSoft = TextPaint().apply { color = COLOR_PRIMARY; textSize = 11.5f; isFakeBoldText = true; textAlign = Paint.Align.CENTER; isAntiAlias = true }
+            val valDark = TextPaint().apply { color = COLOR_WHITE; textSize = 11.5f; isFakeBoldText = true; textAlign = Paint.Align.CENTER; isAntiAlias = true }
+
+            cards.forEachIndexed { idx, (label, valueStr, isHighlight) ->
+                val x1 = MARGIN_LEFT + idx * (cardW + gap)
+                val rect = RectF(x1, curY, x1 + cardW, curY + cardH)
+                canvas.drawRoundRect(rect, 4f, 4f, if (isHighlight) darkFill else softFill)
+                canvas.drawRoundRect(rect, 4f, 4f, if (isHighlight) goldBorder else softBorder)
+                val cx = x1 + cardW / 2f
+                canvas.drawText(label, cx, curY + 12f, if (isHighlight) lblDark else lblSoft)
+                canvas.drawText(valueStr, cx, curY + 26f, if (isHighlight) valDark else valSoft)
+            }
         }
 
         ctx.curY = startY + secHeight
@@ -666,22 +718,27 @@ object PdfReportCardGenerator {
                     var coreTotalObtained = 0.0
                     var coreTotalMax = 0.0
 
-                    val leftHeaderTitlePaint = TextPaint().apply {
+                    val kgHeaderBg = Paint().apply {
                         color = COLOR_PRIMARY
-                        textSize = 10f
+                        style = Paint.Style.FILL
+                    }
+                    val leftHeaderTitlePaint = TextPaint().apply {
+                        color = COLOR_WHITE
+                        textSize = 9.5f
                         isFakeBoldText = true
                         isAntiAlias = true
                     }
                     val rightHeaderTitlePaint = TextPaint().apply {
-                        color = COLOR_PRIMARY
-                        textSize = 10f
+                        color = COLOR_WHITE
+                        textSize = 9.5f
                         isFakeBoldText = true
                         textAlign = Paint.Align.RIGHT
                         isAntiAlias = true
                     }
 
-                    canvas.drawText("Subject", MARGIN_LEFT + 10f, acadBoxTop + 14f, leftHeaderTitlePaint)
-                    canvas.drawText(reportMonthTitle, MARGIN_RIGHT - 10f, acadBoxTop + 14f, rightHeaderTitlePaint)
+                    canvas.drawRect(MARGIN_LEFT, acadBoxTop, MARGIN_RIGHT, acadBoxTop + acadHeaderHeight, kgHeaderBg)
+                    canvas.drawText("Subject", MARGIN_LEFT + 10f, acadBoxTop + 13.5f, leftHeaderTitlePaint)
+                    canvas.drawText(reportMonthTitle, MARGIN_RIGHT - 10f, acadBoxTop + 13.5f, rightHeaderTitlePaint)
                     canvas.drawLine(MARGIN_LEFT, acadBoxTop + acadHeaderHeight, MARGIN_RIGHT, acadBoxTop + acadHeaderHeight, innerLinePaint)
 
                     var subY = acadBoxTop + acadHeaderHeight
@@ -827,8 +884,26 @@ object PdfReportCardGenerator {
                     var mMax = 0.0
                     var mDistCount = 0
 
-                    canvas.drawText("Subject", MARGIN_LEFT + 10f, boxTop + 14f, leftHeaderPaint)
-                    canvas.drawText(reportMonthTitle, MARGIN_RIGHT - 10f, boxTop + 14f, rightHeaderPaint)
+                    val primaryHeaderBg = Paint().apply {
+                        color = COLOR_PRIMARY
+                        style = Paint.Style.FILL
+                    }
+                    val leftHeaderWhitePaint = TextPaint().apply {
+                        color = COLOR_WHITE
+                        textSize = 9.5f
+                        isFakeBoldText = true
+                        isAntiAlias = true
+                    }
+                    val rightHeaderWhitePaint = TextPaint().apply {
+                        color = COLOR_WHITE
+                        textSize = 9.5f
+                        isFakeBoldText = true
+                        textAlign = Paint.Align.RIGHT
+                        isAntiAlias = true
+                    }
+                    canvas.drawRect(MARGIN_LEFT, boxTop, MARGIN_RIGHT, boxTop + acadHeaderHeight, primaryHeaderBg)
+                    canvas.drawText("Subject", MARGIN_LEFT + 10f, boxTop + 13.5f, leftHeaderWhitePaint)
+                    canvas.drawText(reportMonthTitle, MARGIN_RIGHT - 10f, boxTop + 13.5f, rightHeaderWhitePaint)
                     canvas.drawLine(MARGIN_LEFT, boxTop + acadHeaderHeight, MARGIN_RIGHT, boxTop + acadHeaderHeight, innerLinePaint)
 
                     var subY = boxTop + acadHeaderHeight
@@ -1144,17 +1219,28 @@ object PdfReportCardGenerator {
 
         val allTestRankStr = data.allTestRankSummary
         if (!allTestRankStr.isNullOrBlank() && data.dynamicExamTables.isNotEmpty()) {
-            val barH = 22f
+            val barH = 24f
             ctx.ensureSpace(barH + 6f)
             val barTop = ctx.curY
             val canvas = ctx.canvas
             if (canvas != null) {
                 val bgPaint = Paint().apply {
-                    color = android.graphics.Color.parseColor("#F3F4F6")
+                    color = COLOR_TINT_BG
                     style = Paint.Style.FILL
                 }
+                val goldStripe = Paint().apply {
+                    color = COLOR_ORANGE
+                    style = Paint.Style.FILL
+                }
+                val navyBorder = Paint().apply {
+                    color = COLOR_PRIMARY
+                    style = Paint.Style.STROKE
+                    strokeWidth = 0.8f
+                    isAntiAlias = true
+                }
                 canvas.drawRect(MARGIN_LEFT, barTop, MARGIN_RIGHT, barTop + barH, bgPaint)
-                canvas.drawRect(MARGIN_LEFT, barTop, MARGIN_RIGHT, barTop + barH, borderPaint)
+                canvas.drawRect(MARGIN_LEFT, barTop, MARGIN_LEFT + 4f, barTop + barH, goldStripe)
+                canvas.drawRect(MARGIN_LEFT, barTop, MARGIN_RIGHT, barTop + barH, navyBorder)
                 val labelPaint = TextPaint().apply {
                     color = COLOR_PRIMARY
                     textSize = 9.5f
@@ -1168,10 +1254,10 @@ object PdfReportCardGenerator {
                     textAlign = Paint.Align.RIGHT
                     isAntiAlias = true
                 }
-                canvas.drawText("All Test Ranking", MARGIN_LEFT + 10f, barTop + 14.5f, labelPaint)
-                canvas.drawText(allTestRankStr, MARGIN_RIGHT - 10f, barTop + 14.5f, valuePaint)
+                canvas.drawText("ALL TEST RANKING", MARGIN_LEFT + 12f, barTop + 15.5f, labelPaint)
+                canvas.drawText(allTestRankStr, MARGIN_RIGHT - 10f, barTop + 15.5f, valuePaint)
             }
-            curY = barTop + barH + 8f
+            curY = barTop + barH + 10f
         }
 
         ctx.curY = curY
@@ -1200,21 +1286,23 @@ object PdfReportCardGenerator {
 
         val catNamePaint = TextPaint().apply {
             color = COLOR_TEXT_DARK
-            textSize = 8.2f
+            textSize = 8.4f
             isAntiAlias = true
         }
+        val numColW = 22f
+        val scoreBadgeW = 24f
 
         data.hcmSummary.pillars.forEach { pillarSummary ->
-            val pHeaderHeight = 18f
+            val pHeaderHeight = 20f
             val pItems = pillarSummary.items
 
-            // Dynamically calculate row heights with StaticLayout wrapping for Myanmar text
+            // Dynamically calculate row heights with numbered column + StaticLayout wrapping for Myanmar text
             val rowMeasurements = pItems.map { item ->
-                val starSpacing = 9f
-                val starsAreaWidth = (item.maxStars * starSpacing) + 14f
-                val availableTextWidth = (MARGIN_RIGHT - MARGIN_LEFT) - starsAreaWidth - 14f
+                val starSpacing = 9.5f
+                val starsAreaWidth = (item.maxStars * starSpacing) + 8f
+                val availableTextWidth = CONTENT_WIDTH - numColW - starsAreaWidth - scoreBadgeW - 18f
                 val layout = createStaticLayout(item.categoryName, catNamePaint, availableTextWidth)
-                val rowHeight = maxOf(16f, layout.height.toFloat() + 4f)
+                val rowHeight = maxOf(19f, layout.height.toFloat() + 8f)
                 Triple(item, layout, rowHeight)
             }
             val pTotalRowsHeight = rowMeasurements.sumOf { it.third.toDouble() }.toFloat()
@@ -1227,27 +1315,80 @@ object PdfReportCardGenerator {
 
             val currentCanvas = ctx.canvas
             if (currentCanvas != null) {
-                val pTitlePaint = TextPaint().apply {
+                val pHeaderBgPaint = Paint().apply {
                     color = COLOR_PRIMARY
+                    style = Paint.Style.FILL
+                }
+                val pGoldRulePaint = Paint().apply {
+                    color = COLOR_ORANGE
+                    style = Paint.Style.FILL
+                }
+                val pTitlePaint = TextPaint().apply {
+                    color = COLOR_WHITE
                     textSize = 9.0f
                     isFakeBoldText = true
                     isAntiAlias = true
                 }
-                currentCanvas.drawText("${pillarSummary.pillarName} (${pillarSummary.myanmarPillarName})", MARGIN_LEFT + 6f, curY + 13f, pTitlePaint)
-                currentCanvas.drawLine(MARGIN_LEFT, curY + pHeaderHeight, MARGIN_RIGHT, curY + pHeaderHeight, innerLinePaint)
+                val ratedItems = pItems.filter { it.starRating > 0 }
+                val pillarAvgStr = if (ratedItems.isNotEmpty()) {
+                    String.format(java.util.Locale.US, "★ %.1f / 5.0", ratedItems.map { it.starRating.toDouble() }.average())
+                } else "-"
+                val pAvgPaint = TextPaint().apply {
+                    color = Color.rgb(254, 243, 199)
+                    textSize = 8.5f
+                    isFakeBoldText = true
+                    textAlign = Paint.Align.RIGHT
+                    isAntiAlias = true
+                }
+
+                currentCanvas.drawRect(MARGIN_LEFT, curY, MARGIN_RIGHT, curY + pHeaderHeight, pHeaderBgPaint)
+                currentCanvas.drawRect(MARGIN_LEFT, curY + pHeaderHeight - 1.5f, MARGIN_RIGHT, curY + pHeaderHeight, pGoldRulePaint)
+                currentCanvas.drawText("${pillarSummary.pillarName} (${pillarSummary.myanmarPillarName})", MARGIN_LEFT + 8f, curY + 13.5f, pTitlePaint)
+                currentCanvas.drawText(pillarAvgStr, MARGIN_RIGHT - 8f, curY + 13.5f, pAvgPaint)
+
+                val zebraPaint = Paint().apply {
+                    color = COLOR_ZEBRA_BG
+                    style = Paint.Style.FILL
+                }
+                val numPaint = TextPaint().apply {
+                    color = COLOR_PRIMARY
+                    textSize = 8.4f
+                    isFakeBoldText = true
+                    isAntiAlias = true
+                }
+                val scoreTagBgPaint = Paint().apply {
+                    color = COLOR_TINT_BG
+                    style = Paint.Style.FILL
+                }
+                val scoreTagTextPaint = TextPaint().apply {
+                    color = COLOR_PRIMARY
+                    textSize = 7.5f
+                    isFakeBoldText = true
+                    textAlign = Paint.Align.CENTER
+                    isAntiAlias = true
+                }
 
                 var rowY = curY + pHeaderHeight
 
                 rowMeasurements.forEachIndexed { idx, (item, layout, rowH) ->
-                    // Draw wrapped text cleanly without overlapping star rating column
+                    if (idx % 2 == 1) {
+                        currentCanvas.drawRect(MARGIN_LEFT, rowY, MARGIN_RIGHT, rowY + rowH, zebraPaint)
+                    }
+
+                    // Fixed-width item numbering (01., 02., ...) aligned cleanly with top line of Myanmar text
+                    val numStr = String.format(java.util.Locale.US, "%02d.", idx + 1)
+                    val textTopY = rowY + ((rowH - layout.height) / 2f).coerceAtLeast(4f)
+                    currentCanvas.drawText(numStr, MARGIN_LEFT + 7f, textTopY + 8.5f, numPaint)
+
+                    // Draw wrapped criterion text cleanly without touching numbers or stars
                     currentCanvas.save()
-                    val textTopY = rowY + ((rowH - layout.height) / 2f).coerceAtLeast(2f)
-                    currentCanvas.translate(MARGIN_LEFT + 6f, textTopY)
+                    currentCanvas.translate(MARGIN_LEFT + numColW + 6f, textTopY)
                     layout.draw(currentCanvas)
                     currentCanvas.restore()
 
-                    val starSpacing = 9f
-                    val endX = MARGIN_RIGHT - 10f - (item.maxStars * starSpacing)
+                    val starSpacing = 9.5f
+                    val starsEndX = MARGIN_RIGHT - scoreBadgeW - 10f
+                    val starsStartX = starsEndX - (item.maxStars * starSpacing)
 
                     val starTextPaint = TextPaint().apply {
                         textSize = 9.5f
@@ -1256,11 +1397,16 @@ object PdfReportCardGenerator {
 
                     val starCy = rowY + (rowH / 2f) + 3.5f
                     for (s in 1..item.maxStars) {
-                        val starCx = endX + (s - 1) * starSpacing
+                        val starCx = starsStartX + (s - 1) * starSpacing
                         val starSymbol = if (s <= item.starRating) "★" else "☆"
                         starTextPaint.color = if (s <= item.starRating) COLOR_ORANGE else COLOR_BORDER_LIGHT
                         currentCanvas.drawText(starSymbol, starCx, starCy, starTextPaint)
                     }
+
+                    // Compact numeric score tag on far right (e.g. 4/5)
+                    val tagRect = RectF(MARGIN_RIGHT - scoreBadgeW - 4f, rowY + (rowH / 2f) - 6f, MARGIN_RIGHT - 5f, rowY + (rowH / 2f) + 6f)
+                    currentCanvas.drawRoundRect(tagRect, 2.5f, 2.5f, scoreTagBgPaint)
+                    currentCanvas.drawText("${item.starRating}/${item.maxStars}", tagRect.centerX(), tagRect.centerY() + 2.8f, scoreTagTextPaint)
 
                     if (idx < rowMeasurements.size - 1) {
                         currentCanvas.drawLine(MARGIN_LEFT, rowY + rowH, MARGIN_RIGHT, rowY + rowH, innerLinePaint)
@@ -1271,7 +1417,7 @@ object PdfReportCardGenerator {
                 currentCanvas.drawRect(MARGIN_LEFT, curY, MARGIN_RIGHT, curY + pBoxHeight, borderPaint)
             }
 
-            curY += pBoxHeight + 8f
+            curY += pBoxHeight + 10f
         }
 
         ctx.curY = curY
@@ -1338,20 +1484,25 @@ object PdfReportCardGenerator {
 
     private fun drawSectionHeaderBar(canvas: Canvas?, title: String, startY: Float): Float {
         if (canvas != null) {
+            val accentPaint = Paint().apply {
+                color = COLOR_ORANGE
+                style = Paint.Style.FILL
+            }
             val titlePaint = TextPaint().apply {
                 color = COLOR_PRIMARY
-                textSize = 12f
+                textSize = 11f
                 isFakeBoldText = true
                 isAntiAlias = true
             }
             val linePaint = Paint().apply {
-                color = COLOR_PRIMARY
-                strokeWidth = 0.8f
+                color = COLOR_BORDER_LIGHT
+                strokeWidth = 0.7f
                 isAntiAlias = true
             }
 
-            canvas.drawText(title, MARGIN_LEFT, startY + 11f, titlePaint)
-            canvas.drawLine(MARGIN_LEFT, startY + 15f, MARGIN_RIGHT, startY + 15f, linePaint)
+            canvas.drawRoundRect(RectF(MARGIN_LEFT, startY + 2f, MARGIN_LEFT + 3.5f, startY + 13.5f), 1.5f, 1.5f, accentPaint)
+            canvas.drawText(title.uppercase(), MARGIN_LEFT + 8f, startY + 11.5f, titlePaint)
+            canvas.drawLine(MARGIN_LEFT, startY + 16.5f, MARGIN_RIGHT, startY + 16.5f, linePaint)
         }
 
         return startY + 22f
@@ -1359,27 +1510,37 @@ object PdfReportCardGenerator {
 
     private fun drawCommentBox(canvas: Canvas?, text: String, startY: Float): Float {
         val textPaint = getCommentTextPaint()
-        val paddingH = 8f
-        val paddingV = 6f
-        val availableTextWidth = CONTENT_WIDTH - (paddingH * 2f)
+        val paddingH = 10f
+        val paddingV = 7f
+        val availableTextWidth = CONTENT_WIDTH - (paddingH * 2f) - 4f
         val layout = createStaticLayout(text, textPaint, availableTextWidth)
 
-        val boxHeight = (layout.height.toFloat() + (paddingV * 2f)).coerceAtLeast(24f)
+        val boxHeight = (layout.height.toFloat() + (paddingV * 2f)).coerceAtLeast(26f)
 
         if (canvas != null) {
             val rect = RectF(MARGIN_LEFT, startY, MARGIN_RIGHT, startY + boxHeight)
 
+            val fillPaint = Paint().apply {
+                color = COLOR_ZEBRA_BG
+                style = Paint.Style.FILL
+            }
+            val stripePaint = Paint().apply {
+                color = COLOR_PRIMARY
+                style = Paint.Style.FILL
+            }
             val borderPaint = Paint().apply {
                 color = COLOR_BORDER_LIGHT
                 style = Paint.Style.STROKE
-                strokeWidth = 0.5f
+                strokeWidth = 0.6f
                 isAntiAlias = true
             }
 
+            canvas.drawRect(rect, fillPaint)
+            canvas.drawRect(MARGIN_LEFT, startY, MARGIN_LEFT + 3f, startY + boxHeight, stripePaint)
             canvas.drawRect(rect, borderPaint)
 
             canvas.save()
-            canvas.translate(MARGIN_LEFT + paddingH, startY + paddingV)
+            canvas.translate(MARGIN_LEFT + paddingH + 2f, startY + paddingV)
             layout.draw(canvas)
             canvas.restore()
         }
@@ -1497,20 +1658,26 @@ object PdfReportCardGenerator {
 
     private fun drawPageFooter(canvas: Canvas, currentPage: Int, totalPages: Int) {
         val footerY = 818f
+        val rulePaint = Paint().apply {
+            color = COLOR_ORANGE
+            strokeWidth = 0.8f
+            isAntiAlias = true
+        }
         val footerTextPaint = TextPaint().apply {
             color = COLOR_TEXT_MUTED
-            textSize = 8.5f
+            textSize = 8.0f
             isAntiAlias = true
         }
         val pageNumPaint = TextPaint().apply {
-            color = COLOR_TEXT_MUTED
+            color = COLOR_PRIMARY
             textSize = 8.5f
             isFakeBoldText = true
             textAlign = Paint.Align.RIGHT
             isAntiAlias = true
         }
 
-        canvas.drawText("Hein Chan Myae Private School", MARGIN_LEFT, footerY, footerTextPaint)
+        canvas.drawLine(MARGIN_LEFT, footerY - 12f, MARGIN_RIGHT, footerY - 12f, rulePaint)
+        canvas.drawText("Hein Chan Myae Private School • Official Student Progress Report", MARGIN_LEFT, footerY, footerTextPaint)
         canvas.drawText("Page $currentPage of $totalPages", MARGIN_RIGHT, footerY, pageNumPaint)
     }
 

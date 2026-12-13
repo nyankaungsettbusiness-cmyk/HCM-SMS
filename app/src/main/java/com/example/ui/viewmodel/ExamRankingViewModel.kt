@@ -143,7 +143,7 @@ class ExamRankingViewModel(
         val historiesByStudent = histories.groupBy { it.studentId }
         val targetGradeKey = normalizeGradeKey(grade)
 
-        val yearStudents = students.map { student ->
+        val projectedStudents = students.map { student ->
             val studentHistories = historiesByStudent[student.id] ?: emptyList()
             val yearHistory = studentHistories.firstOrNull { it.academicYear.equals(year, ignoreCase = true) }
                 ?: studentHistories.firstOrNull { it.academicYear.equals("2025-2026", ignoreCase = true) }
@@ -160,6 +160,7 @@ class ExamRankingViewModel(
                 student
             }
         }
+        val yearStudents = com.example.data.repository.StudentRepository.applyAutoRollNumbers(projectedStudents)
 
         val gradeStudents = yearStudents.filter { std ->
             normalizeGradeKey(std.gradeName) == targetGradeKey

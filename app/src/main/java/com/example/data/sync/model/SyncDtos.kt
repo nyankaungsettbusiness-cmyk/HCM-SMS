@@ -15,6 +15,8 @@ data class StudentSupabaseDto(
     val name: String = "",
     val grade: String = "",
     @SerialName("class_name") val className: String = "",
+    @SerialName("roll_number") val rollNumber: Int? = null,
+    @SerialName("roll_no") val rollNo: Int? = null,
     val gender: String = "Male",
     val dob: String? = null,
     @SerialName("date_of_birth") val dateOfBirth: String = "",
@@ -69,6 +71,13 @@ data class StudentSupabaseDto(
             existingLocal?.address?.isNotBlank() == true -> existingLocal.address
             else -> ""
         }
+        val remoteRoll = rollNumber ?: rollNo ?: 0
+        val resolvedRoll = when {
+            remoteRoll > 0 -> remoteRoll
+            existingRollNumber > 0 -> existingRollNumber
+            (existingLocal?.rollNumber ?: 0) > 0 -> existingLocal!!.rollNumber
+            else -> 0
+        }
         return StudentEntity(
             id = if (existingLocalId > 0) existingLocalId else 0L,
             studentCode = effectiveCode,
@@ -77,7 +86,7 @@ data class StudentSupabaseDto(
             dateOfBirth = effectiveDob,
             gradeName = grade.ifBlank { existingLocal?.gradeName ?: "" },
             className = className.ifBlank { existingLocal?.className ?: "" },
-            rollNumber = if (existingRollNumber > 0) existingRollNumber else (existingLocal?.rollNumber ?: 1),
+            rollNumber = resolvedRoll,
             parentName = effectiveParentName,
             phone = resolvedPhone,
             secondaryPhone = resolvedSecondaryPhone,
@@ -120,6 +129,8 @@ data class StudentSupabaseDto(
                 name = entity.name,
                 grade = entity.gradeName,
                 className = entity.className,
+                rollNumber = if (entity.rollNumber > 0) entity.rollNumber else null,
+                rollNo = if (entity.rollNumber > 0) entity.rollNumber else null,
                 gender = entity.gender.ifBlank { "Male" },
                 dob = effectiveDob,
                 dateOfBirth = effectiveDob,

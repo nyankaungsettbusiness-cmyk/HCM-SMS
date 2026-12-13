@@ -68,7 +68,7 @@ class StudentViewModel(
         // Group academic history by studentId
         val historiesByStudent = histories.groupBy { it.studentId }
 
-        all.map { student ->
+        val projected = all.map { student ->
             val studentHistories = historiesByStudent[student.id] ?: emptyList()
             
             // Check if there is an explicit record for the selected year
@@ -79,13 +79,14 @@ class StudentViewModel(
                 student.copy(
                     gradeName = yearHistory.gradeName,
                     className = yearHistory.className,
-                    rollNumber = yearHistory.rollNumber,
+                    rollNumber = if (yearHistory.rollNumber > 0) yearHistory.rollNumber else student.rollNumber,
                     status = yearHistory.status
                 )
             } else {
                 student
             }
-        }.filter { student ->
+        }
+        com.example.data.repository.StudentRepository.applyAutoRollNumbers(projected).filter { student ->
             val matchesQuery = criteria.query.isEmpty() ||
                     student.name.contains(criteria.query, ignoreCase = true) ||
                     student.studentCode.contains(criteria.query, ignoreCase = true) ||
@@ -139,7 +140,9 @@ class StudentViewModel(
 
     fun saveStudent(student: StudentEntity) {
         viewModelScope.launch {
-            val studentId = repository.saveStudent(student)
+            val effectiveRoll = repository.resolveRollNumberForSave(student)
+            val studentWithRoll = student.copy(rollNumber = effectiveRoll)
+            val studentId = repository.saveStudent(studentWithRoll)
             val effectiveId = if (student.id != 0L) student.id else studentId
             
             // Also record student academic enrollment history snapshot for the active year
@@ -149,10 +152,10 @@ class StudentViewModel(
                     StudentAcademicHistoryEntity(
                         studentId = effectiveId,
                         academicYear = year,
-                        gradeName = student.gradeName,
-                        className = student.className,
-                        rollNumber = student.rollNumber,
-                        status = student.status
+                        gradeName = studentWithRoll.gradeName,
+                        className = studentWithRoll.className,
+                        rollNumber = effectiveRoll,
+                        status = studentWithRoll.status
                     )
                 )
             }

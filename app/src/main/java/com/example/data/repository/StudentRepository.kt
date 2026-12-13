@@ -14,7 +14,10 @@ class StudentRepository(
 ) {
 
     val allStudents: Flow<List<StudentEntity>> = studentDao.getAllStudents().map { list ->
-        list.distinctBy { if (it.studentCode.isNotBlank()) it.studentCode else "${it.name}_${it.gradeName}_${it.className}_${it.id}" }
+        val deduped = list.distinctBy {
+            if (it.studentCode.isNotBlank()) it.studentCode else "${it.name}_${it.gradeName}_${it.className}_${it.id}"
+        }
+        applyAutoRollNumbers(deduped)
     }
 
     fun getStudentsByGradeAndClass(gradeName: String, className: String): Flow<List<StudentEntity>> {
@@ -31,8 +34,27 @@ class StudentRepository(
         return studentDao.searchStudents(query)
     }
 
+    suspend fun resolveRollNumberForSave(student: StudentEntity): Int {
+        if (student.rollNumber > 0) return student.rollNumber
+        val existingAll = studentDao.getAllStudentsList()
+        val withPending = if (student.id > 0L) {
+            existingAll.map { if (it.id == student.id) student else it }
+        } else {
+            existingAll + student
+        }
+        val autoAssigned = applyAutoRollNumbers(withPending)
+        val matched = if (student.id > 0L) {
+            autoAssigned.find { it.id == student.id }
+        } else {
+            autoAssigned.lastOrNull()
+        }
+        return matched?.rollNumber?.takeIf { it > 0 } ?: 1
+    }
+
     suspend fun saveStudent(student: StudentEntity): Long {
+        val resolvedRoll = resolveRollNumberForSave(student)
         val studentToSave = student.copy(
+            rollNumber = resolvedRoll,
             isDirty = true,
             updatedAt = System.currentTimeMillis()
         )
@@ -44,6 +66,86 @@ class StudentRepository(
         }
         triggerBackgroundSync()
         return id
+    }
+
+    companion object {
+        private val CODE_DIGITS_REGEX = Regex("\\d+")
+
+        private fun studentCodeSortKey(code: String): Pair<String, Long> {
+            val trimmed = code.trim().uppercase()
+            val numMatch = CODE_DIGITS_REGEX.findAll(trimmed).lastOrNull()
+            val numVal = numMatch?.value?.toLongOrNull() ?: Long.MAX_VALUE
+            val prefix = if (numMatch != null) trimmed.substring(0, numMatch.range.first) else trimmed
+            return prefix to numVal
+        }
+
+        private fun normalizeCohortClass(className: String): String {
+            val c = className.trim().uppercase()
+            return if (c.isBlank() || c == "NONE" || c == "-" || c == "ALL" || c == "ALL CLASSES") "A" else c
+        }
+
+        /**
+         * Auto-generates sequential Roll Numbers (1, 2, 3...) ordered by Student ID (studentCode)
+         * within each (grade, class) cohort for any student whose rollNumber is undefined (<= 0)
+         * or collides with other students (e.g., all defaulted to 1).
+         * Uniquely defined manual roll numbers (> 0 and unique within the cohort) are preserved.
+         */
+        fun applyAutoRollNumbers(students: List<StudentEntity>): List<StudentEntity> {
+            if (students.isEmpty()) return students
+
+            val resolvedById = HashMap<Long, Int>(students.size)
+            val resolvedByKey = HashMap<String, Int>(students.size)
+
+            fun fallbackKey(s: StudentEntity): String =
+                "${s.id}_${s.studentCode}_${s.name}_${s.gradeName}_${s.className}"
+
+            students
+                .filter { !it.isDeleted }
+                .groupBy { s ->
+                    s.gradeName.trim().uppercase() to normalizeCohortClass(s.className)
+                }
+                .values
+                .forEach { cohort ->
+                    val sorted = cohort.sortedWith(
+                        compareBy<StudentEntity>(
+                            { studentCodeSortKey(it.studentCode).first },
+                            { studentCodeSortKey(it.studentCode).second },
+                            { it.studentCode.trim().uppercase() },
+                            { it.name.trim().lowercase() },
+                            { it.id }
+                        )
+                    )
+
+                    val rollCounts = sorted.filter { it.rollNumber > 0 }.groupingBy { it.rollNumber }.eachCount()
+                    val usedRolls = HashSet<Int>(sorted.size * 2)
+                    val needsAuto = ArrayList<StudentEntity>()
+
+                    for (st in sorted) {
+                        val r = st.rollNumber
+                        if (r > 0 && rollCounts[r] == 1) {
+                            usedRolls.add(r)
+                            if (st.id > 0L) resolvedById[st.id] = r else resolvedByKey[fallbackKey(st)] = r
+                        } else {
+                            needsAuto.add(st)
+                        }
+                    }
+
+                    var nextCandidate = 1
+                    for (st in needsAuto) {
+                        while (nextCandidate in usedRolls) {
+                            nextCandidate++
+                        }
+                        usedRolls.add(nextCandidate)
+                        if (st.id > 0L) resolvedById[st.id] = nextCandidate else resolvedByKey[fallbackKey(st)] = nextCandidate
+                        nextCandidate++
+                    }
+                }
+
+            return students.map { st ->
+                val assigned = if (st.id > 0L) resolvedById[st.id] else resolvedByKey[fallbackKey(st)]
+                if (assigned != null && assigned != st.rollNumber) st.copy(rollNumber = assigned) else st
+            }
+        }
     }
 
     suspend fun deleteStudent(

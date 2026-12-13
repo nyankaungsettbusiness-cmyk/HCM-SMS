@@ -299,7 +299,7 @@ class DashboardViewModel(
         val historiesByStudent = histories.groupBy { it.studentId }
         val targetYear = filter.selectedAcademicYear
 
-        val yearStudents = if (targetYear == "All" || targetYear.isBlank()) {
+        val yearStudentsRaw = if (targetYear == "All" || targetYear.isBlank()) {
             students
         } else {
             students.mapNotNull { student ->
@@ -310,7 +310,7 @@ class DashboardViewModel(
                     student.copy(
                         gradeName = yearHistory.gradeName,
                         className = yearHistory.className,
-                        rollNumber = yearHistory.rollNumber,
+                        rollNumber = if (yearHistory.rollNumber > 0) yearHistory.rollNumber else student.rollNumber,
                         status = yearHistory.status
                     )
                 } else if (studentHistories.isEmpty()) {
@@ -320,6 +320,7 @@ class DashboardViewModel(
                 }
             }
         }
+        val yearStudents = com.example.data.repository.StudentRepository.applyAutoRollNumbers(yearStudentsRaw)
 
         // Apply filters to students
         val filteredStudents = yearStudents.filter { s ->

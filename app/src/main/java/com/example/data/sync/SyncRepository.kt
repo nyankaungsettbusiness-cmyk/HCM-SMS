@@ -881,7 +881,7 @@ class SyncRepository(
         var pulledCount = 0
 
         val remoteStudentsList = try {
-            client.from("students").select().decodeList<StudentSupabaseDto>()
+            fetchAllRemotePaged<StudentSupabaseDto>(client, "students", 1000L)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1029,6 +1029,10 @@ class SyncRepository(
                         put("name", updatedStudent.name)
                         put("grade", updatedStudent.gradeName)
                         put("class_name", updatedStudent.className)
+                        if (updatedStudent.rollNumber > 0) {
+                            put("roll_number", updatedStudent.rollNumber)
+                            put("roll_no", updatedStudent.rollNumber)
+                        }
                         put("gender", updatedStudent.gender.ifBlank { "Male" })
                         put("date_of_birth", updatedStudent.dateOfBirth.ifBlank { "2015-01-01" })
                         put("parent_name", updatedStudent.parentName)
@@ -1073,6 +1077,10 @@ class SyncRepository(
                                 put("name", updatedStudent.name)
                                 put("grade", updatedStudent.gradeName)
                                 put("class_name", updatedStudent.className)
+                                if (updatedStudent.rollNumber > 0) {
+                                    put("roll_number", updatedStudent.rollNumber)
+                                    put("roll_no", updatedStudent.rollNumber)
+                                }
                                 put("gender", updatedStudent.gender.ifBlank { "Male" })
                                 put("date_of_birth", updatedStudent.dateOfBirth.ifBlank { "2015-01-01" })
                                 put("parent_name", updatedStudent.parentName)
@@ -1106,7 +1114,7 @@ class SyncRepository(
         }
 
         try {
-            val remoteStudents = client.from("students").select().decodeList<StudentSupabaseDto>()
+            val remoteStudents = fetchAllRemotePaged<StudentSupabaseDto>(client, "students", 1000L)
             for (remoteDto in remoteStudents) {
                 val localByUuid = if (remoteDto.uuid.isNotBlank()) studentDao.getStudentByUuid(remoteDto.uuid) else null
                 val localByCode = if (localByUuid == null && remoteDto.studentId.isNotBlank()) studentDao.getStudentByCode(remoteDto.studentId) else null

@@ -180,7 +180,7 @@ class MarksViewModel(
     ) { students, histories, filter ->
         val historiesByStudent = histories.groupBy { it.studentId }
 
-        students.mapNotNull { student ->
+        val projected = students.mapNotNull { student ->
             val studentHistories = historiesByStudent[student.id] ?: emptyList()
             val yearHistory = studentHistories.firstOrNull { it.academicYear.equals(filter.year, ignoreCase = true) }
 
@@ -188,7 +188,7 @@ class MarksViewModel(
                 student.copy(
                     gradeName = yearHistory.gradeName,
                     className = yearHistory.className,
-                    rollNumber = yearHistory.rollNumber,
+                    rollNumber = if (yearHistory.rollNumber > 0) yearHistory.rollNumber else student.rollNumber,
                     status = yearHistory.status
                 )
             } else if (studentHistories.isEmpty()) {
@@ -201,7 +201,8 @@ class MarksViewModel(
                     null
                 }
             }
-        }.filter { student ->
+        }
+        com.example.data.repository.StudentRepository.applyAutoRollNumbers(projected).filter { student ->
             val stGrade = student.gradeName.trim()
             val selGrade = filter.grade.trim()
             val matchesGrade = stGrade.equals(selGrade, ignoreCase = true) ||

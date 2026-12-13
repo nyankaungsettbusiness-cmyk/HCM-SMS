@@ -140,7 +140,7 @@ class HolisticViewModel(
     ) { params, all, histories ->
         val historiesByStudent = histories.groupBy { it.studentId }
 
-        all.mapNotNull { student ->
+        val projected = all.mapNotNull { student ->
             val studentHistories = historiesByStudent[student.id] ?: emptyList()
             val yearHistory = studentHistories.firstOrNull { it.academicYear.equals(params.year, ignoreCase = true) }
 
@@ -148,7 +148,7 @@ class HolisticViewModel(
                 student.copy(
                     gradeName = yearHistory.gradeName,
                     className = yearHistory.className,
-                    rollNumber = yearHistory.rollNumber,
+                    rollNumber = if (yearHistory.rollNumber > 0) yearHistory.rollNumber else student.rollNumber,
                     status = yearHistory.status
                 )
             } else if (studentHistories.isEmpty()) {
@@ -161,7 +161,8 @@ class HolisticViewModel(
                     null
                 }
             }
-        }.filter { student ->
+        }
+        com.example.data.repository.StudentRepository.applyAutoRollNumbers(projected).filter { student ->
             val normGrade = student.gradeName.trim()
             val matchGrade = (params.grade == "All" || normGrade.equals(params.grade.trim(), ignoreCase = true) ||
                     (params.grade.trim().equals("KG", ignoreCase = true) && (normGrade.contains("KG", ignoreCase = true) || normGrade.contains("Kindergarten", ignoreCase = true))))

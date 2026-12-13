@@ -70,7 +70,7 @@ class ReportViewModel(private val repository: ReportRepository) : ViewModel() {
     ) { all, histories, currentYear ->
         val historiesByStudent = histories.groupBy { it.studentId }
 
-        all.map { student ->
+        val projected = all.map { student ->
             val studentHistories = historiesByStudent[student.id] ?: emptyList()
             val yearHistory = studentHistories.firstOrNull { it.academicYear.equals(currentYear, ignoreCase = true) }
                 ?: studentHistories.firstOrNull { it.academicYear.equals("2025-2026", ignoreCase = true) }
@@ -87,6 +87,7 @@ class ReportViewModel(private val repository: ReportRepository) : ViewModel() {
                 student
             }
         }
+        com.example.data.repository.StudentRepository.applyAutoRollNumbers(projected)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
