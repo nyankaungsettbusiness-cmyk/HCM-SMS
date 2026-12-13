@@ -690,6 +690,7 @@ object PdfReportCardGenerator {
                         var rowScoreStr = "-"
                         var kgScoreVal: Double? = null
                         var kgMaxVal = 100.0
+                        var kgDistThresholdPct: Double? = null
                         if (isCore) {
                             val row = monthlyTable?.subjectRows?.find { s ->
                                 s.subjectName.equals(subName, ignoreCase = true) ||
@@ -703,6 +704,7 @@ object PdfReportCardGenerator {
                                 val maxVal = row.maxPossible
                                 kgScoreVal = scoreVal
                                 kgMaxVal = maxVal
+                                kgDistThresholdPct = row.distinctionThresholdPct
                                 coreTotalObtained += scoreVal
                                 coreTotalMax += maxVal
                                 rowScoreStr = if (scoreVal % 1.0 == 0.0) "${scoreVal.toInt()}" else "$scoreVal"
@@ -719,7 +721,7 @@ object PdfReportCardGenerator {
                         }
 
                         val scoreColor = if (isCore && kgScoreVal != null) {
-                            getScoreColor(kgScoreVal, kgMaxVal, subName, gradeName = data.gradeName, explicitThresholdPct = row?.distinctionThresholdPct)
+                            getScoreColor(kgScoreVal, kgMaxVal, subName, gradeName = data.gradeName, explicitThresholdPct = kgDistThresholdPct)
                         } else COLOR_TEXT_DARK
 
                         val subScorePaint = TextPaint().apply {
