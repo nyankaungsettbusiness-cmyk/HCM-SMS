@@ -214,13 +214,13 @@ object PdfReportCardGenerator {
         drawCommentsAndSignatures(ctx, data)
     }
 
-    // 1. Centered Institutional Letterhead Banner (Logo on Top, Centered Name & Title)
+    // 1. Compact Institutional Letterhead (Prominent Left Logo + Centered School Name & Title)
     private fun drawHeader(ctx: PdfRenderContext, data: GeneratedReportCardData) {
         val canvas = ctx.canvas
         val curY = ctx.curY
 
         if (canvas != null) {
-            val headerH = 104f
+            val headerH = 70f
             val bannerPaint = Paint().apply {
                 color = Color.rgb(250, 252, 255)
                 style = Paint.Style.FILL
@@ -241,14 +241,14 @@ object PdfReportCardGenerator {
             }
             val schoolNamePaint = TextPaint().apply {
                 color = COLOR_PRIMARY
-                textSize = 15.0f
+                textSize = 14.5f
                 isFakeBoldText = true
                 textAlign = Paint.Align.CENTER
                 isAntiAlias = true
             }
             val mottoPaint = TextPaint().apply {
                 color = COLOR_ORANGE
-                textSize = 8.8f
+                textSize = 8.4f
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.ITALIC)
                 textAlign = Paint.Align.CENTER
                 isAntiAlias = true
@@ -265,14 +265,14 @@ object PdfReportCardGenerator {
             }
             val pillTextPaint = TextPaint().apply {
                 color = COLOR_PRIMARY
-                textSize = 9.0f
+                textSize = 8.6f
                 isFakeBoldText = true
                 textAlign = Paint.Align.CENTER
                 isAntiAlias = true
             }
             val metaPaint = TextPaint().apply {
                 color = COLOR_TEXT_MUTED
-                textSize = 8.8f
+                textSize = 8.3f
                 isFakeBoldText = true
                 textAlign = Paint.Align.CENTER
                 isAntiAlias = true
@@ -283,11 +283,13 @@ object PdfReportCardGenerator {
             canvas.drawRect(MARGIN_LEFT, curY, MARGIN_RIGHT, curY + 2.5f, topNavyPaint)
             canvas.drawRect(MARGIN_LEFT, curY + 2.5f, MARGIN_RIGHT, curY + 3.6f, goldAccentPaint)
 
-            val cx = PAGE_WIDTH / 2f
-            drawSchoolLogo(ctx, canvas, cx - 18f, curY + 8f)
+            // Prominent Framed Left Logo (52x52 inside crisp gold-accented badge)
+            drawSchoolLogo(ctx, canvas, MARGIN_LEFT + 10f, curY + 10f)
 
-            canvas.drawText("HEIN CHAN MYAE PRIVATE SCHOOL", cx, curY + 61f, schoolNamePaint)
-            canvas.drawText("Grow with Character, Learn with Curiosity, Lead with Discipline", cx, curY + 72.5f, mottoPaint)
+            // Centered Institutional Name, Motto, Title & Period across full A4 center
+            val cx = PAGE_WIDTH / 2f
+            canvas.drawText("HEIN CHAN MYAE PRIVATE SCHOOL", cx, curY + 20f, schoolNamePaint)
+            canvas.drawText("Grow with Character, Learn with Curiosity, Lead with Discipline", cx, curY + 31.5f, mottoPaint)
 
             val reportTitle = when {
                 data.gradeName.equals("KG", ignoreCase = true) || data.ruleResult.selectedTemplate.name.contains("KINDERGARTEN", ignoreCase = true) ->
@@ -300,17 +302,17 @@ object PdfReportCardGenerator {
                     "${data.gradeName.uppercase()} PROGRESS REPORT CARD"
             }
 
-            val pillW = pillTextPaint.measureText(reportTitle) + 22f
-            val pillTop = curY + 77f
+            val pillW = pillTextPaint.measureText(reportTitle) + 20f
+            val pillTop = curY + 36.5f
             val pillRect = RectF(cx - pillW / 2f, pillTop, cx + pillW / 2f, pillTop + 14.5f)
             canvas.drawRoundRect(pillRect, 3f, 3f, pillBgPaint)
             canvas.drawRoundRect(pillRect, 3f, 3f, pillBorderPaint)
-            canvas.drawText(reportTitle, cx, pillTop + 10.3f, pillTextPaint)
+            canvas.drawText(reportTitle, cx, pillTop + 10.2f, pillTextPaint)
 
-            canvas.drawText("Academic Year: ${data.academicYear}   •   Report Month: ${data.selectedMonth}", cx, curY + 100f, metaPaint)
+            canvas.drawText("Academic Year: ${data.academicYear}   •   Report Month: ${data.selectedMonth}", cx, curY + 62.5f, metaPaint)
         }
 
-        ctx.curY += 110f
+        ctx.curY += 76f
     }
 
     // 2. Student Information
@@ -1481,15 +1483,15 @@ object PdfReportCardGenerator {
             ctx.curY = drawCommentBox(ctx.canvas, commentText, ctx.curY) + 8f
         }
 
-        // 10. Signatures
-        val sigTopGap = 16f
-        val sigLineHeight = 35f
+        // 10. Signatures — positioned cleanly lower toward bottom margin above footer rule
+        val sigTopGap = 24f
+        val sigLineHeight = 28f
         val totalSigHeight = sigTopGap + sigLineHeight
 
-        ctx.ensureSpace(totalSigHeight, maxBottom = 785f)
+        ctx.ensureSpace(totalSigHeight, maxBottom = 796f)
 
         val canvas = ctx.canvas
-        val sigY = maxOf(ctx.curY + sigTopGap, 745f)
+        val sigY = maxOf(ctx.curY + sigTopGap, 772f)
 
         if (canvas != null) {
             val sigColWidth = (CONTENT_WIDTH - 36f) / 4f
@@ -1619,19 +1621,46 @@ object PdfReportCardGenerator {
     }
 
     private fun drawSchoolLogo(ctx: PdfRenderContext, canvas: Canvas, x: Float, y: Float) {
-        val width = 36f
-        val height = 40f
+        val boxSize = 52f
+        val innerPad = 3f
+        val frameRect = RectF(x, y, x + boxSize, y + boxSize)
+
+        val bgPaint = Paint().apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+            isAntiAlias = true
+        }
+        val frameBorderPaint = Paint().apply {
+            color = COLOR_ORANGE
+            style = Paint.Style.STROKE
+            strokeWidth = 1.2f
+            isAntiAlias = true
+        }
+        canvas.drawRoundRect(frameRect, 6f, 6f, bgPaint)
+        canvas.drawRoundRect(frameRect, 6f, 6f, frameBorderPaint)
 
         val customBitmap = com.example.ui.util.SchoolLogoUtils.loadSchoolLogoBitmap(ctx.context)
 
         if (customBitmap != null) {
-            val destRect = RectF(x, y, x + width, y + height)
+            val maxDraw = boxSize - (innerPad * 2f)
+            val bmpW = customBitmap.width.toFloat().coerceAtLeast(1f)
+            val bmpH = customBitmap.height.toFloat().coerceAtLeast(1f)
+            val scale = minOf(maxDraw / bmpW, maxDraw / bmpH)
+            val drawW = bmpW * scale
+            val drawH = bmpH * scale
+            val left = x + (boxSize - drawW) / 2f
+            val top = y + (boxSize - drawH) / 2f
+            val destRect = RectF(left, top, left + drawW, top + drawH)
             val paint = Paint().apply {
                 isAntiAlias = true
                 isFilterBitmap = true
             }
             canvas.drawBitmap(customBitmap, null, destRect, paint)
         } else {
+            val width = boxSize - 12f
+            val height = boxSize - 8f
+            val lx = x + 6f
+            val ly = y + 4f
             val shieldPaint = Paint().apply {
                 color = COLOR_PRIMARY
                 style = Paint.Style.FILL
@@ -1658,18 +1687,18 @@ object PdfReportCardGenerator {
             }
 
             val path = Path().apply {
-                moveTo(x, y)
-                lineTo(x + width, y)
-                lineTo(x + width, y + height * 0.6f)
+                moveTo(lx, ly)
+                lineTo(lx + width, ly)
+                lineTo(lx + width, ly + height * 0.6f)
                 cubicTo(
-                    x + width, y + height * 0.85f,
-                    x + width * 0.5f, y + height,
-                    x + width * 0.5f, y + height
+                    lx + width, ly + height * 0.85f,
+                    lx + width * 0.5f, ly + height,
+                    lx + width * 0.5f, ly + height
                 )
                 cubicTo(
-                    x + width * 0.5f, y + height,
-                    x, y + height * 0.85f,
-                    x, y + height * 0.6f
+                    lx + width * 0.5f, ly + height,
+                    lx, ly + height * 0.85f,
+                    lx, ly + height * 0.6f
                 )
                 close()
             }
@@ -1678,8 +1707,8 @@ object PdfReportCardGenerator {
             canvas.drawPath(path, borderPaint)
 
             val bookPath = Path().apply {
-                val cx = x + width / 2f
-                val cy = y + height * 0.42f
+                val cx = lx + width / 2f
+                val cy = ly + height * 0.42f
                 moveTo(cx, cy + 3f)
                 lineTo(cx - 9f, cy - 2f)
                 lineTo(cx - 9f, cy + 6f)
@@ -1690,8 +1719,8 @@ object PdfReportCardGenerator {
             }
             canvas.drawPath(bookPath, whitePaint)
 
-            val starCx = x + width / 2f
-            val starCy = y + height * 0.22f
+            val starCx = lx + width / 2f
+            val starCy = ly + height * 0.22f
             canvas.drawCircle(starCx, starCy, 2.5f, orangePaint)
         }
     }

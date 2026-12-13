@@ -56,7 +56,7 @@ fun KindergartenReportCardSkeleton(
     ) {
         // ================= A4 PAGE 1 =================
         A4PaperSheet(pageNumber = 1, totalPages = 2) {
-            // 1. Centered Institutional Letterhead Banner (Logo on Top, Centered Name & Title)
+            // 1. Compact Institutional Letterhead (Prominent Left Logo + Centered Name & Title)
             val logoBitmap = com.example.ui.util.rememberSchoolLogo()
 
             Column(
@@ -78,19 +78,18 @@ fun KindergartenReportCardSkeleton(
                         .height(1.dp)
                         .background(AccentGoldColor)
                 )
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Color(0xFFFAFCFF))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
-                            .border(1.dp, AccentGoldColor, RoundedCornerShape(8.dp))
-                            .clip(RoundedCornerShape(8.dp))
+                            .align(Alignment.CenterStart)
+                            .size(50.dp)
+                            .border(1.2.dp, AccentGoldColor, RoundedCornerShape(6.dp))
+                            .clip(RoundedCornerShape(6.dp))
                             .background(Color.White)
                             .padding(3.dp),
                         contentAlignment = Alignment.Center
@@ -107,62 +106,70 @@ fun KindergartenReportCardSkeleton(
                                 imageVector = Icons.Default.School,
                                 contentDescription = "School Emblem",
                                 tint = PrimaryPrintHeaderColor,
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(30.dp)
                             )
                         }
                     }
 
-                    Text(
-                        text = "HEIN CHAN MYAE PRIVATE SCHOOL",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = PrimaryPrintHeaderColor,
-                        letterSpacing = 0.6.sp,
-                        textAlign = TextAlign.Center
-                    )
-                    Text(
-                        text = "Grow with Character, Learn with Curiosity, Lead with Discipline",
-                        fontSize = 8.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = AccentGoldColor,
-                        textAlign = TextAlign.Center
-                    )
-
-                    val reportTitleText = when {
-                        data.gradeName.equals("KG", ignoreCase = true) || data.ruleResult.selectedTemplate.name.contains("KINDERGARTEN", ignoreCase = true) ->
-                            "KINDERGARTEN PROGRESS REPORT CARD"
-                        data.gradeName.contains("G1") || data.gradeName.contains("G2") || data.gradeName.contains("G3") || data.gradeName.contains("G4") || data.gradeName.contains("G5") ->
-                            "PRIMARY PROGRESS REPORT CARD"
-                        data.gradeName.contains("G6") || data.gradeName.contains("G7") || data.gradeName.contains("G8") || data.gradeName.contains("G9") ->
-                            "SECONDARY PROGRESS REPORT CARD"
-                        else ->
-                            "${data.gradeName.uppercase()} PROGRESS REPORT CARD"
-                    }
-                    Box(
+                    Column(
                         modifier = Modifier
-                            .padding(top = 2.dp)
-                            .border(0.8.dp, PrimaryPrintHeaderColor, RoundedCornerShape(3.dp))
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(SoftTintSurfaceColor)
-                            .padding(horizontal = 10.dp, vertical = 2.5.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 54.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = reportTitleText,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
+                            text = "HEIN CHAN MYAE PRIVATE SCHOOL",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
                             color = PrimaryPrintHeaderColor,
-                            letterSpacing = 0.4.sp,
+                            letterSpacing = 0.5.sp,
                             textAlign = TextAlign.Center
                         )
+                        Text(
+                            text = "Grow with Character, Learn with Curiosity, Lead with Discipline",
+                            fontSize = 8.2.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = AccentGoldColor,
+                            textAlign = TextAlign.Center
+                        )
+
+                        val reportTitleText = when {
+                            data.gradeName.equals("KG", ignoreCase = true) || data.ruleResult.selectedTemplate.name.contains("KINDERGARTEN", ignoreCase = true) ->
+                                "KINDERGARTEN PROGRESS REPORT CARD"
+                            data.gradeName.contains("G1") || data.gradeName.contains("G2") || data.gradeName.contains("G3") || data.gradeName.contains("G4") || data.gradeName.contains("G5") ->
+                                "PRIMARY PROGRESS REPORT CARD"
+                            data.gradeName.contains("G6") || data.gradeName.contains("G7") || data.gradeName.contains("G8") || data.gradeName.contains("G9") ->
+                                "SECONDARY PROGRESS REPORT CARD"
+                            else ->
+                                "${data.gradeName.uppercase()} PROGRESS REPORT CARD"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 2.dp)
+                                .border(0.8.dp, PrimaryPrintHeaderColor, RoundedCornerShape(3.dp))
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(SoftTintSurfaceColor)
+                                .padding(horizontal = 10.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = reportTitleText,
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PrimaryPrintHeaderColor,
+                                letterSpacing = 0.4.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        Text(
+                            text = "Academic Year: ${data.academicYear}   •   Report Month: ${data.selectedMonth}",
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MutedSlateColor,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = 1.dp)
+                        )
                     }
-                    Text(
-                        text = "Academic Year: ${data.academicYear}   •   Report Month: ${data.selectedMonth}",
-                        fontSize = 8.8.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MutedSlateColor,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.padding(top = 1.dp)
-                    )
                 }
             }
 
@@ -955,11 +962,11 @@ fun KindergartenReportCardSkeleton(
 
             Spacer(modifier = Modifier.weight(1f, fill = false))
 
-            // 10. Signatures Block - NO "Signatures" heading, four signature lines directly
+            // 10. Signatures Block - lowered cleanly toward footer
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 12.dp, bottom = 4.dp),
+                    .padding(top = 26.dp, bottom = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 PrintSignatureLine("Class Teacher", Modifier.weight(1f))

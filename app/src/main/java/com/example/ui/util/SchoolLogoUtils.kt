@@ -141,7 +141,11 @@ object SchoolLogoUtils {
                 }
             }
         }
-        return null
+        return try {
+            BitmapFactory.decodeResource(context.resources, com.example.R.drawable.ic_school_logo)
+        } catch (e: Exception) {
+            null
+        }
     }
 
     fun loadSchoolLogoImageBitmap(context: Context, fallbackBase64: String? = null): ImageBitmap? {
