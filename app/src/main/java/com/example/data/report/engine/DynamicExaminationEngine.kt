@@ -190,6 +190,76 @@ object DynamicExaminationEngine {
         return "$rankVal/$totalCohort  (Total: $totalStr | $examCount ${if (examCount == 1) "test" else "tests"})"
     }
 
+    private val ACADEMIC_MONTH_ORDER = listOf(
+        "june", "july", "august", "september", "october", "november",
+        "december", "january", "february", "march", "april", "may"
+    )
+
+    private fun monthOrderIndex(asm: AssessmentEntity): Int {
+        val m = asm.month.trim().lowercase()
+        val n = asm.assessmentName.trim().lowercase()
+        val idxM = ACADEMIC_MONTH_ORDER.indexOfFirst { m == it || m.startsWith(it.take(3)) }
+        if (idxM >= 0) return idxM
+        val idxN = ACADEMIC_MONTH_ORDER.indexOfFirst { n.contains(it) || n.contains(it.take(3)) }
+        return if (idxN >= 0) idxN else 99
+    }
+
+    private fun matchesMonthTerm(asm: AssessmentEntity, termLower: String): Boolean {
+        if (termLower.isBlank()) return false
+        val abbr = termLower.take(3)
+        return asm.month.trim().lowercase() == termLower ||
+            asm.assessmentName.lowercase().contains(termLower) ||
+            asm.assessmentType.lowercase().contains(termLower) ||
+            (abbr.length == 3 && (asm.month.lowercase().contains(abbr) || asm.assessmentName.lowercase().contains(abbr)))
+    }
+
+    /**
+     * Computes overall Academic % across all completed non-deleted grade exams in the academic year,
+     * deduplicated per (assessmentId, subjectName) for cumulative SGI calculation.
+     */
+    fun calculateOverallAcademicSummary(
+        studentId: Long,
+        gradeName: String,
+        allAssessments: List<AssessmentEntity>,
+        studentMarks: List<StudentMarkEntity>,
+        academicYear: String = ""
+    ): Double? {
+        val targetGradeKey = com.example.ui.viewmodel.ExamRankingViewModel.normalizeGradeKey(gradeName)
+        val marksForStudent = studentMarks.filter { it.studentId == studentId && it.obtainedMarks != null && !it.isDeleted }
+        val markedAsmIds = marksForStudent.map { it.assessmentId }.toSet()
+
+        val gradeAsmIds = allAssessments.filter { asm ->
+            if (asm.isDeleted || asm.id !in markedAsmIds) return@filter false
+            val asmGradeKey = com.example.ui.viewmodel.ExamRankingViewModel.normalizeGradeKey(asm.grade)
+            val matchesGrade = when {
+                asm.grade.isBlank() || asm.grade.equals("ALL GRADES", ignoreCase = true) || asm.grade.equals("ALL", ignoreCase = true) -> true
+                asmGradeKey == targetGradeKey -> true
+                targetGradeKey == "KG" && (asm.grade.contains("KINDERGARTEN", ignoreCase = true) || asm.grade.contains("PRESCHOOL", ignoreCase = true)) -> true
+                targetGradeKey in listOf("G1", "G2", "G3", "G4", "G5") && asm.grade.contains("PRIMARY", ignoreCase = true) -> true
+                targetGradeKey in listOf("G6", "G7", "G8", "G9") && asm.grade.contains("SECONDARY", ignoreCase = true) -> true
+                targetGradeKey in listOf("G10", "G11", "G12") && asm.grade.contains("HIGH", ignoreCase = true) -> true
+                else -> false
+            }
+            val matchesYear = asm.academicYear.isBlank() ||
+                academicYear.isBlank() ||
+                asm.academicYear.equals(academicYear, ignoreCase = true) ||
+                (academicYear == "2026-2027" && asm.academicYear == "2025-2026")
+            matchesGrade && matchesYear
+        }.map { it.id }.toSet()
+
+        if (gradeAsmIds.isEmpty()) return null
+
+        val deduped = marksForStudent
+            .filter { it.assessmentId in gradeAsmIds }
+            .groupBy { it.assessmentId to it.subjectName.trim().lowercase() }
+            .values
+            .mapNotNull { it.maxByOrNull { m -> m.updatedAt } }
+
+        val sumObt = deduped.sumOf { it.obtainedMarks ?: 0.0 }
+        val sumMax = deduped.sumOf { it.maxMarks.toDouble().coerceAtLeast(1.0) }
+        return if (sumMax > 0.0) (sumObt / sumMax) * 100.0 else null
+    }
+
     fun generateDynamicExamTables(
         studentId: Long,
         gradeName: String,
@@ -198,7 +268,8 @@ object DynamicExaminationEngine {
         studentMarks: List<StudentMarkEntity>,
         academicYear: String = "",
         allStudents: List<StudentEntity> = emptyList(),
-        studentClass: String = ""
+        studentClass: String = "",
+        selectedMonthlyMonths: List<String> = emptyList()
     ): List<DynamicExamCategoryTable> {
         val normalizedGrade = gradeName.trim().lowercase()
         val isKg = normalizedGrade == "kg" || normalizedGrade.contains("kindergarten") || normalizedGrade.contains("preschool")
@@ -220,7 +291,8 @@ object DynamicExaminationEngine {
                 allAssessments = allAssessments,
                 studentMarks = studentMarks,
                 academicYear = academicYear,
-                cohortIds = cohortIds
+                cohortIds = cohortIds,
+                selectedMonthlyMonths = selectedMonthlyMonths
             )
         }
 
@@ -232,7 +304,8 @@ object DynamicExaminationEngine {
                 allAssessments = allAssessments,
                 studentMarks = studentMarks,
                 academicYear = academicYear,
-                cohortIds = cohortIds
+                cohortIds = cohortIds,
+                selectedMonthlyMonths = selectedMonthlyMonths
             )
         }
 
@@ -259,7 +332,13 @@ object DynamicExaminationEngine {
             matchesGrade && matchesYear
         }
 
-        // 2. Filter assessments by selected month/period if specified (Weekly & Monthly filter by month; Pilot & CET do NOT)
+        // 2. Filter assessments by selected month(s)/period if specified (Weekly & Monthly filter by month; Pilot & CET do NOT)
+        val effectiveMonthlyTerms = selectedMonthlyMonths
+            .map { it.trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(4)
+
         val filteredAssessments = if (selectedMonthOrPeriod.isBlank() ||
             selectedMonthOrPeriod.equals("All Months", ignoreCase = true) ||
             selectedMonthOrPeriod.equals("All Periods", ignoreCase = true)
@@ -272,11 +351,10 @@ object DynamicExaminationEngine {
                 // Pilot Test and CET do NOT filter by report month
                 if (cat.contains("PILOT") || cat.contains("CET")) {
                     true
+                } else if (cat.contains("MONTHLY") && effectiveMonthlyTerms.isNotEmpty()) {
+                    effectiveMonthlyTerms.any { mTerm -> matchesMonthTerm(asm, mTerm) }
                 } else {
-                    asm.month.lowercase() == term ||
-                            asm.assessmentName.lowercase().contains(term) ||
-                            asm.assessmentType.lowercase().contains(term) ||
-                            asm.academicYear.lowercase().contains(term)
+                    matchesMonthTerm(asm, term) || asm.academicYear.lowercase().contains(term)
                 }
             }
         }
@@ -309,7 +387,12 @@ object DynamicExaminationEngine {
 
         val resultTables = mutableListOf<DynamicExamCategoryTable>()
 
-        groupedByCategory.forEach { (catKey, assessmentsInCat) ->
+        groupedByCategory.forEach { (catKey, rawAssessmentsInCat) ->
+            val assessmentsInCat = if (catKey == "MONTHLY_TESTS") {
+                rawAssessmentsInCat.sortedWith(compareBy<AssessmentEntity>({ monthOrderIndex(it) }, { it.id }))
+            } else {
+                rawAssessmentsInCat
+            }
             val catTitle = when (catKey) {
                 "MONTHLY_TESTS" -> "Monthly Examinations Record"
                 "CET_EXAMINATIONS" -> "CET (Comprehensive Evaluation Test) Record"
@@ -486,7 +569,8 @@ object DynamicExaminationEngine {
         allAssessments: List<AssessmentEntity>,
         studentMarks: List<StudentMarkEntity>,
         academicYear: String = "",
-        cohortIds: List<Long> = emptyList()
+        cohortIds: List<Long> = emptyList(),
+        selectedMonthlyMonths: List<String> = emptyList()
     ): List<DynamicExamCategoryTable> {
         // Filter assessments for KG that are strictly MONTHLY TESTS only and match academic year
         val kgAssessments = allAssessments.filter { asm ->
@@ -505,8 +589,17 @@ object DynamicExaminationEngine {
             matchesGrade && matchesYear
         }
 
-        // Filter by selected month/period if specified
-        val filteredMonthlyAssessments = if (selectedMonthOrPeriod.isBlank() ||
+        // Filter by selected month(s)/period if specified
+        val effectiveMonthlyTerms = selectedMonthlyMonths
+            .map { it.trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(4)
+
+        val filteredMonthlyAssessments = if (effectiveMonthlyTerms.isNotEmpty()) {
+            kgAssessments.filter { asm -> effectiveMonthlyTerms.any { mTerm -> matchesMonthTerm(asm, mTerm) } }
+                .sortedWith(compareBy<AssessmentEntity>({ monthOrderIndex(it) }, { it.id }))
+        } else if (selectedMonthOrPeriod.isBlank() ||
             selectedMonthOrPeriod.equals("All Months", ignoreCase = true) ||
             selectedMonthOrPeriod.equals("All Periods", ignoreCase = true)
         ) {
@@ -514,9 +607,7 @@ object DynamicExaminationEngine {
         } else {
             val term = selectedMonthOrPeriod.lowercase()
             kgAssessments.filter { asm ->
-                asm.assessmentName.lowercase().contains(term) ||
-                        asm.assessmentType.lowercase().contains(term) ||
-                        asm.academicYear.lowercase().contains(term)
+                matchesMonthTerm(asm, term) || asm.academicYear.lowercase().contains(term)
             }
         }
 
@@ -663,7 +754,8 @@ object DynamicExaminationEngine {
         allAssessments: List<AssessmentEntity>,
         studentMarks: List<StudentMarkEntity>,
         academicYear: String = "",
-        cohortIds: List<Long> = emptyList()
+        cohortIds: List<Long> = emptyList(),
+        selectedMonthlyMonths: List<String> = emptyList()
     ): List<DynamicExamCategoryTable> {
         val summary = buildPrimaryReportSummary(
             studentId = studentId,
@@ -687,27 +779,23 @@ object DynamicExaminationEngine {
                 (cat.contains("MONTHLY") || name.contains("MONTHLY")) && !cat.contains("CET") && !cat.contains("UNIT") && !cat.contains("CUSTOM")
             }.map { it.id }.toSet()
 
+            val effectiveMonthlyTerms = selectedMonthlyMonths
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(4)
             val term = selectedMonthOrPeriod.trim().lowercase()
             val isSpecificMonth = term.isNotBlank() && term != "all months" && term != "all periods"
             val targetAssessments = allAssessments.filter { asm ->
-                monthlyAsmIds.contains(asm.id) && if (isSpecificMonth) {
-                    asm.month.trim().lowercase() == term ||
-                            asm.assessmentName.lowercase().contains(term) ||
-                            asm.assessmentType.lowercase().contains(term) ||
-                            (term == "october" && (asm.month.lowercase().contains("oct") || asm.assessmentName.lowercase().contains("oct"))) ||
-                            (term == "november" && (asm.month.lowercase().contains("nov") || asm.assessmentName.lowercase().contains("nov"))) ||
-                            (term == "december" && (asm.month.lowercase().contains("dec") || asm.assessmentName.lowercase().contains("dec"))) ||
-                            (term == "january" && (asm.month.lowercase().contains("jan") || asm.assessmentName.lowercase().contains("jan"))) ||
-                            (term == "february" && (asm.month.lowercase().contains("feb") || asm.assessmentName.lowercase().contains("feb"))) ||
-                            (term == "march" && (asm.month.lowercase().contains("mar") || asm.assessmentName.lowercase().contains("mar"))) ||
-                            (term == "june" && (asm.month.lowercase().contains("jun") || asm.assessmentName.lowercase().contains("jun"))) ||
-                            (term == "july" && (asm.month.lowercase().contains("jul") || asm.assessmentName.lowercase().contains("jul"))) ||
-                            (term == "august" && (asm.month.lowercase().contains("aug") || asm.assessmentName.lowercase().contains("aug"))) ||
-                            (term == "september" && (asm.month.lowercase().contains("sep") || asm.assessmentName.lowercase().contains("sep")))
+                !asm.isDeleted && monthlyAsmIds.contains(asm.id) && if (effectiveMonthlyTerms.isNotEmpty()) {
+                    effectiveMonthlyTerms.any { mTerm -> matchesMonthTerm(asm, mTerm) }
+                } else if (isSpecificMonth) {
+                    matchesMonthTerm(asm, term)
                 } else true
-            }
+            }.sortedWith(compareBy<AssessmentEntity>({ monthOrderIndex(it) }, { it.id }))
             val activeMonthlyAsmIds = if (targetAssessments.isNotEmpty()) targetAssessments.map { it.id }.toSet() else monthlyAsmIds
             val monthlyMarks = studentMarks.filter { it.studentId == studentId && it.obtainedMarks != null && !it.isDeleted && it.assessmentId in activeMonthlyAsmIds }
+            val completedTargetAssessments = targetAssessments.filter { asm -> monthlyMarks.any { it.assessmentId == asm.id } }
 
             val rows = coreSubjectsDef.map { subName ->
                 val subMarks = monthlyMarks.filter { mark ->
@@ -721,9 +809,14 @@ object DynamicExaminationEngine {
                 val hasMark = markVal != null
 
                 val scoreMap = mutableMapOf<String, Double?>()
-                if (targetAssessments.isNotEmpty()) {
+                if (completedTargetAssessments.isNotEmpty()) {
+                    completedTargetAssessments.forEach { asm ->
+                        val m = subMarks.filter { it.assessmentId == asm.id }.maxByOrNull { it.updatedAt }
+                        scoreMap[asm.assessmentName] = m?.obtainedMarks
+                    }
+                } else if (targetAssessments.isNotEmpty()) {
                     targetAssessments.forEach { asm ->
-                        val m = subMarks.find { it.assessmentId == asm.id }
+                        val m = subMarks.filter { it.assessmentId == asm.id }.maxByOrNull { it.updatedAt }
                         scoreMap[asm.assessmentName] = m?.obtainedMarks
                     }
                 } else {
@@ -760,6 +853,19 @@ object DynamicExaminationEngine {
             val totalMax = rows.filter { it.maxPossible > 0 }.sumOf { it.maxPossible }
             val avg = if (totalMax > 0) (totalObtained / totalMax) * 100.0 else 0.0
 
+            val primaryExamRanks = mutableMapOf<String, String>()
+            completedTargetAssessments.forEach { asm ->
+                val (r, tot) = calculateStudentRank(
+                    studentId = studentId,
+                    assessmentIds = setOf(asm.id),
+                    cohortStudentIds = cohortIds,
+                    studentMarks = studentMarks
+                )
+                if (r != null) {
+                    primaryExamRanks[asm.assessmentName] = "$r/$tot"
+                }
+            }
+
             val (rankVal, totalCohort) = calculateStudentRank(
                 studentId = studentId,
                 assessmentIds = activeMonthlyAsmIds,
@@ -771,14 +877,19 @@ object DynamicExaminationEngine {
                 DynamicExamCategoryTable(
                     categoryKey = "MONTHLY_TESTS",
                     categoryTitle = "Monthly Examinations (Primary G1-G4)",
-                    discoveredExams = summary.monthlyTests.map { it.examName },
+                    discoveredExams = if (completedTargetAssessments.isNotEmpty()) {
+                        completedTargetAssessments.map { it.assessmentName }.distinct()
+                    } else {
+                        summary.monthlyTests.map { it.examName }
+                    },
                     subjectRows = rows,
                     totalMarksAcrossExams = (totalObtained * 10.0).roundToInt() / 10.0,
                     maxPossibleAcrossExams = totalMax,
                     overallCategoryAverage = (avg * 10.0).roundToInt() / 10.0,
                     overallCategoryGrade = if (totalMax > 0) computeGradeLetter(avg) else "-",
                     classRank = rankVal,
-                    totalStudentsInClass = totalCohort
+                    totalStudentsInClass = totalCohort,
+                    examRanks = primaryExamRanks
                 )
             )
         }

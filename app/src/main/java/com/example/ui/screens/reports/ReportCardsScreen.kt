@@ -229,6 +229,10 @@ private fun ReportCardsScreenContent(
     var showPreviewModal by remember { mutableStateOf(false) }
     var showTestManagerModal by remember { mutableStateOf(false) }
     val visibilityTrigger by reportViewModel.visibilityTrigger.collectAsState()
+    val prefSyncContext = LocalContext.current
+    LaunchedEffect(Unit) {
+        reportViewModel.syncOptionsFromPrefs(prefSyncContext)
+    }
 
     fun showMessage(msg: String) {
         coroutineScope.launch {
@@ -1042,6 +1046,7 @@ private fun MonthSelector(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun TestVisibilityDialog(
     reportViewModel: ReportViewModel,
@@ -1056,11 +1061,16 @@ fun TestVisibilityDialog(
     var lctVisible by remember { mutableStateOf(ReportAssessmentVisibilityManager.getVisibility(context, ReportAssessmentVisibilityManager.KEY_LCT)) }
     var customVisible by remember { mutableStateOf(ReportAssessmentVisibilityManager.getVisibility(context, ReportAssessmentVisibilityManager.KEY_CUSTOM_EXAM)) }
 
+    var attendanceMode by remember { mutableStateOf(ReportAssessmentVisibilityManager.getAttendanceMode(context)) }
+    var selectedMonthlyMonths by remember { mutableStateOf(ReportAssessmentVisibilityManager.getSelectedMonthlyMonths(context)) }
+    var alwaysUseLatestHcm by remember { mutableStateOf(ReportAssessmentVisibilityManager.getAlwaysUseLatestHcm(context)) }
+    var useCumulativeSgi by remember { mutableStateOf(ReportAssessmentVisibilityManager.getUseCumulativeSgi(context)) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "Manage Test Visibility",
+                text = "Report Card & Test Options",
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
@@ -1070,16 +1080,17 @@ fun TestVisibilityDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 480.dp)
+                    .verticalScroll(rememberScrollState())
                     .padding(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Select which assessment sections to include on the report card:",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = "Assessment Sections",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
                 )
-
-                HorizontalDivider()
 
                 VisibilityToggleRow(
                     label = "Monthly Assessment",
@@ -1087,7 +1098,7 @@ fun TestVisibilityDialog(
                     onCheckedChange = {
                         monthlyVisible = it
                         ReportAssessmentVisibilityManager.setVisibility(context, ReportAssessmentVisibilityManager.KEY_MONTHLY_TEST, it)
-                        reportViewModel.refreshVisibility()
+                        reportViewModel.refreshVisibility(context)
                     }
                 )
 
@@ -1097,7 +1108,7 @@ fun TestVisibilityDialog(
                     onCheckedChange = {
                         weeklyVisible = it
                         ReportAssessmentVisibilityManager.setVisibility(context, ReportAssessmentVisibilityManager.KEY_WEEKLY_TEST, it)
-                        reportViewModel.refreshVisibility()
+                        reportViewModel.refreshVisibility(context)
                     }
                 )
 
@@ -1107,7 +1118,7 @@ fun TestVisibilityDialog(
                     onCheckedChange = {
                         pilotVisible = it
                         ReportAssessmentVisibilityManager.setVisibility(context, ReportAssessmentVisibilityManager.KEY_PILOT_TEST, it)
-                        reportViewModel.refreshVisibility()
+                        reportViewModel.refreshVisibility(context)
                     }
                 )
 
@@ -1117,7 +1128,7 @@ fun TestVisibilityDialog(
                     onCheckedChange = {
                         cetVisible = it
                         ReportAssessmentVisibilityManager.setVisibility(context, ReportAssessmentVisibilityManager.KEY_CET_TEST, it)
-                        reportViewModel.refreshVisibility()
+                        reportViewModel.refreshVisibility(context)
                     }
                 )
 
@@ -1127,7 +1138,7 @@ fun TestVisibilityDialog(
                     onCheckedChange = {
                         lctVisible = it
                         ReportAssessmentVisibilityManager.setVisibility(context, ReportAssessmentVisibilityManager.KEY_LCT, it)
-                        reportViewModel.refreshVisibility()
+                        reportViewModel.refreshVisibility(context)
                     }
                 )
 
@@ -1137,7 +1148,120 @@ fun TestVisibilityDialog(
                     onCheckedChange = {
                         customVisible = it
                         ReportAssessmentVisibilityManager.setVisibility(context, ReportAssessmentVisibilityManager.KEY_CUSTOM_EXAM, it)
-                        reportViewModel.refreshVisibility()
+                        reportViewModel.refreshVisibility(context)
+                    }
+                )
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                Text(
+                    text = "Monthly Test Side-by-Side Comparison (Up to 4 Months)",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = if (selectedMonthlyMonths.isEmpty()) {
+                        "Default: Showing only the selected Month."
+                    } else {
+                        "Comparing (${selectedMonthlyMonths.size}/4): ${selectedMonthlyMonths.joinToString(" | ")}"
+                    },
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedMonthlyMonths.isEmpty(),
+                        onClick = {
+                            selectedMonthlyMonths = emptyList()
+                            ReportAssessmentVisibilityManager.setSelectedMonthlyMonths(context, emptyList())
+                            reportViewModel.syncOptionsFromPrefs(context)
+                        },
+                        label = { Text("Current Only", fontSize = 11.sp) }
+                    )
+                    ReportAssessmentVisibilityManager.ACADEMIC_MONTH_ORDER.forEach { month ->
+                        val isSelected = selectedMonthlyMonths.any { it.equals(month, ignoreCase = true) }
+                        FilterChip(
+                            selected = isSelected,
+                            onClick = {
+                                val next = if (isSelected) {
+                                    selectedMonthlyMonths.filterNot { it.equals(month, ignoreCase = true) }
+                                } else {
+                                    val combined = if (selectedMonthlyMonths.size >= 4) {
+                                        selectedMonthlyMonths.drop(1) + month
+                                    } else {
+                                        selectedMonthlyMonths + month
+                                    }
+                                    ReportAssessmentVisibilityManager.ACADEMIC_MONTH_ORDER.filter { m ->
+                                        combined.any { it.equals(m, ignoreCase = true) }
+                                    }
+                                }
+                                selectedMonthlyMonths = next
+                                ReportAssessmentVisibilityManager.setSelectedMonthlyMonths(context, next)
+                                reportViewModel.syncOptionsFromPrefs(context)
+                            },
+                            label = { Text(month.take(3), fontSize = 11.sp) }
+                        )
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                Text(
+                    text = "Attendance Record Mode",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        com.example.data.report.ReportAttendanceMode.MONTH to "Selected Month",
+                        com.example.data.report.ReportAttendanceMode.CUMULATIVE to "All Months",
+                        com.example.data.report.ReportAttendanceMode.BOTH to "Both"
+                    ).forEach { (mode, label) ->
+                        FilterChip(
+                            selected = attendanceMode == mode,
+                            onClick = {
+                                attendanceMode = mode
+                                ReportAssessmentVisibilityManager.setAttendanceMode(context, mode)
+                                reportViewModel.syncOptionsFromPrefs(context)
+                            },
+                            label = { Text(label, fontSize = 11.sp) }
+                        )
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                Text(
+                    text = "HCM Holistic & SGI Calculation",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                VisibilityToggleRow(
+                    label = "Always Show Latest HCM Month",
+                    checked = alwaysUseLatestHcm,
+                    onCheckedChange = {
+                        alwaysUseLatestHcm = it
+                        ReportAssessmentVisibilityManager.setAlwaysUseLatestHcm(context, it)
+                        reportViewModel.syncOptionsFromPrefs(context)
+                    }
+                )
+                VisibilityToggleRow(
+                    label = "Cumulative SGI (All Tests & Attendance)",
+                    checked = useCumulativeSgi,
+                    onCheckedChange = {
+                        useCumulativeSgi = it
+                        ReportAssessmentVisibilityManager.setUseCumulativeSgi(context, it)
+                        reportViewModel.syncOptionsFromPrefs(context)
                     }
                 )
             }

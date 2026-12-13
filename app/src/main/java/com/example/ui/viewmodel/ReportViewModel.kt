@@ -30,6 +30,13 @@ data class ArchivedReportRecord(
     val generatedAtTimestamp: Long = System.currentTimeMillis()
 )
 
+private data class QuadReportRequest(
+    val student: StudentEntity?,
+    val month: String,
+    val year: String,
+    val options: com.example.data.report.ReportGenerationOptions
+)
+
 class ReportViewModel(private val repository: ReportRepository) : ViewModel() {
 
     init {
@@ -111,7 +118,17 @@ class ReportViewModel(private val repository: ReportRepository) : ViewModel() {
     private val _visibilityTrigger = MutableStateFlow(0)
     val visibilityTrigger: StateFlow<Int> = _visibilityTrigger.asStateFlow()
 
-    fun refreshVisibility() {
+    private val _reportOptions = MutableStateFlow(com.example.data.report.ReportGenerationOptions())
+
+    fun syncOptionsFromPrefs(context: android.content.Context) {
+        _reportOptions.value = com.example.data.report.ReportAssessmentVisibilityManager.loadReportOptions(context)
+        _visibilityTrigger.value += 1
+    }
+
+    fun refreshVisibility(context: android.content.Context? = null) {
+        if (context != null) {
+            _reportOptions.value = com.example.data.report.ReportAssessmentVisibilityManager.loadReportOptions(context)
+        }
         _visibilityTrigger.value += 1
     }
 
@@ -126,17 +143,20 @@ class ReportViewModel(private val repository: ReportRepository) : ViewModel() {
     val liveSourceData: StateFlow<GeneratedReportCardData?> = combine(
         selectedStudent,
         selectedMonth,
-        academicYear
-    ) { student, month, year ->
-        Triple(student, month, year)
-    }.flatMapLatest { (student, month, year) ->
+        academicYear,
+        _reportOptions
+    ) { student, month, year, options ->
+        QuadReportRequest(student, month, year, options)
+    }.flatMapLatest { req ->
+        val student = req.student
         if (student == null) {
             flowOf(null)
         } else {
             repository.generateReportCard(
                 studentId = student.id,
-                selectedMonth = month,
-                academicYear = year
+                selectedMonth = req.month,
+                academicYear = req.year,
+                options = req.options
             )
         }
     }.catch { e ->

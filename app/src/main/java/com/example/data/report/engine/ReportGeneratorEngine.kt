@@ -31,7 +31,8 @@ object ReportGeneratorEngine {
         holisticResults: List<HolisticResultEntity>,
         sgiResults: List<SgiResultEntity>,
         teacherComment: TeacherCommentEntity? = null,
-        allStudents: List<StudentEntity> = emptyList()
+        allStudents: List<StudentEntity> = emptyList(),
+        options: com.example.data.report.ReportGenerationOptions = com.example.data.report.ReportGenerationOptions()
     ): GeneratedReportCardData? {
 
         // Check if student has any records in assessments/marks, attendance, or HCM
@@ -67,7 +68,8 @@ object ReportGeneratorEngine {
             studentMarks = studentMarks,
             academicYear = academicYear,
             allStudents = allStudents,
-            studentClass = student.className
+            studentClass = student.className,
+            selectedMonthlyMonths = options.selectedMonthlyMonths
         )
 
         // 3. Attendance Data Mapping (Selected Month + Cumulative Year-To-Date)
@@ -86,7 +88,8 @@ object ReportGeneratorEngine {
             academicYear = academicYear,
             holisticCategories = holisticCategories,
             holisticResults = holisticResults,
-            sgiResults = sgiResults
+            sgiResults = sgiResults,
+            alwaysUseLatest = options.alwaysUseLatestHcm
         )
 
         // 5. Teacher Comments Mapping
@@ -96,22 +99,34 @@ object ReportGeneratorEngine {
             overallAverage = dynamicExamTables.firstOrNull()?.overallCategoryAverage ?: 80.0
         )
 
-        // 6. Calculate Automatic SGI for KG (Grade = KG)
-        val isKg = student.gradeName.trim().equals("KG", ignoreCase = true) ||
-                ruleResult.selectedTemplate == com.example.data.local.entity.ReportTemplateType.KINDERGARTEN
+        // 6. Calculate Automatic SGI (Universal across all grades KG-G12, cumulative or selected-month)
+        val hasMonthAttendance = attendanceSummary.monthTotalDays > 0
+        val hasMonthAcademicMarks = dynamicExamTables.any { it.maxPossibleAcrossExams > 0 && it.totalMarksAcrossExams > 0 }
+        val (hasAllAcademicMarks, allAcademicAvgPct) = if (options.useCumulativeSgi) {
+            val allPct = DynamicExaminationEngine.calculateOverallAcademicSummary(
+                studentId = student.id,
+                gradeName = student.gradeName,
+                allAssessments = allAssessments,
+                studentMarks = studentMarks,
+                academicYear = academicYear
+            )
+            if (allPct != null) Pair(true, allPct) else Pair(false, 0.0)
+        } else {
+            Pair(
+                hasMonthAcademicMarks,
+                (dynamicExamTables.find { it.categoryKey == "MONTHLY_TESTS" } ?: dynamicExamTables.firstOrNull())?.overallCategoryAverage ?: 0.0
+            )
+        }
+        val sgiHasAtt = if (options.useCumulativeSgi) attendanceSummary.cumulativeTotalDays > 0 else hasMonthAttendance
+        val sgiAttPct = if (options.useCumulativeSgi) attendanceSummary.cumulativePercentage else attendanceSummary.monthAttendancePercentage
+        val hasHcmRatings = hcmSummary.overallScore > 0.0 || holisticForStudent.isNotEmpty()
 
-        val hasAttendance = attendanceSummary.monthTotalDays > 0
-        val hasAcademicMarks = dynamicExamTables.any { it.maxPossibleAcrossExams > 0 && it.totalMarksAcrossExams > 0 }
-        val hasHcmRatings = holisticForStudent.isNotEmpty()
+        val kgSgiSummary = if (sgiHasAtt || hasAllAcademicMarks || hasHcmRatings) {
+            val academicCompPct = if (hasAllAcademicMarks) allAcademicAvgPct else 0.0
+            val attendanceCompPct = if (sgiHasAtt) sgiAttPct else 0.0
+            val hcmCompPct = if (hcmSummary.overallScore > 0.0) (hcmSummary.overallScore / 5.0) * 100.0 else 0.0
 
-        val kgSgiSummary = if (isKg && (hasAttendance || hasAcademicMarks || hasHcmRatings)) {
-            val academicCompPct = if (hasAcademicMarks) {
-                dynamicExamTables.firstOrNull()?.overallCategoryAverage ?: 0.0
-            } else 0.0
-            val attendanceCompPct = if (hasAttendance) attendanceSummary.monthAttendancePercentage else 0.0
-            val hcmCompPct = if (hasHcmRatings) (hcmSummary.overallScore / 5.0) * 100.0 else 0.0
-
-            val isComplete = hasAttendance && (hasAcademicMarks || hasHcmRatings)
+            val isComplete = sgiHasAtt && (hasAllAcademicMarks || hcmSummary.overallScore > 0.0)
             val rawSgiVal = if (isComplete) {
                 (academicCompPct * 0.4) + (attendanceCompPct * 0.3) + (hcmCompPct * 0.3)
             } else 0.0
@@ -127,9 +142,9 @@ object ReportGeneratorEngine {
             }
 
             com.example.data.report.ReportSgiSummary(
-                academicComponentPct = if (hasAcademicMarks) (academicCompPct * 10.0).roundToInt() / 10.0 else 0.0,
-                attendanceComponentPct = if (hasAttendance) (attendanceCompPct * 10.0).roundToInt() / 10.0 else 0.0,
-                hcmComponentPct = if (hasHcmRatings) (hcmCompPct * 10.0).roundToInt() / 10.0 else 0.0,
+                academicComponentPct = if (hasAllAcademicMarks) (academicCompPct * 10.0).roundToInt() / 10.0 else 0.0,
+                attendanceComponentPct = if (sgiHasAtt) (attendanceCompPct * 10.0).roundToInt() / 10.0 else 0.0,
+                hcmComponentPct = if (hcmSummary.overallScore > 0.0) (hcmCompPct * 10.0).roundToInt() / 10.0 else 0.0,
                 overallSgiPercentage = overallSgiPct,
                 sgiGrade = sgiGrade,
                 isAutoCalculated = true
@@ -176,6 +191,8 @@ object ReportGeneratorEngine {
             kgSgiSummary = kgSgiSummary,
             primaryReportSummary = primaryReportSummary,
             allTestRankSummary = allTestRankSummary,
+            attendanceMode = options.attendanceMode,
+            useCumulativeSgi = options.useCumulativeSgi,
             generatedAt = 0L
         )
     }
@@ -196,6 +213,7 @@ object ReportGeneratorEngine {
         var cumPresentD = 0.0
         var cumLateD = 0.0
         var cumAbsentD = 0.0
+        var cumLeaveD = 0.0
         studentRecords.groupBy { it.date.take(7) }.values.forEach { monthGroup ->
             val monthlyRec = monthGroup
                 .filter { com.example.data.local.entity.MonthlyAttendanceCodec.isMonthlySummary(it) }
@@ -205,6 +223,7 @@ object ReportGeneratorEngine {
                 cumTotalD += decoded.schoolDays
                 cumPresentD += decoded.presentDays
                 cumAbsentD += decoded.absentDays
+                cumLeaveD += decoded.leaveDays
             } else {
                 val hasDual = monthGroup.groupBy { it.date }.any { it.value.size > 1 }
                 val div = if (hasDual) 2.0 else 1.0
@@ -212,12 +231,14 @@ object ReportGeneratorEngine {
                 cumPresentD += monthGroup.count { it.status == AttendanceStatus.PRESENT } / div
                 cumLateD += monthGroup.count { it.status == AttendanceStatus.LATE } / div
                 cumAbsentD += monthGroup.count { it.status == AttendanceStatus.ABSENT } / div
+                cumLeaveD += monthGroup.count { it.status == AttendanceStatus.LEAVE } / div
             }
         }
 
         val cumTotal = cumTotalD.roundToInt()
         val cumPresent = cumPresentD.roundToInt()
         val cumAbsent = cumAbsentD.roundToInt()
+        val cumLeave = cumLeaveD.roundToInt()
         val cumPct = if (cumTotalD > 0.0) {
             ((cumPresentD + cumLateD * 0.5) / cumTotalD) * 100.0
         } else {
@@ -303,6 +324,7 @@ object ReportGeneratorEngine {
             cumulativeTotalDays = cumTotal,
             cumulativePresentDays = cumPresent,
             cumulativeAbsentDays = cumAbsent,
+            cumulativeLeaveDays = cumLeave,
             cumulativePercentage = (cumPct * 10.0).roundToInt() / 10.0,
             statusBadge = badge
         )
@@ -315,7 +337,8 @@ object ReportGeneratorEngine {
         academicYear: String,
         holisticCategories: List<HolisticCategoryEntity>,
         holisticResults: List<HolisticResultEntity>,
-        sgiResults: List<SgiResultEntity>
+        sgiResults: List<SgiResultEntity>,
+        alwaysUseLatest: Boolean = false
     ): ReportHcmSummary {
         val yearResults = holisticResults.filter {
             !it.isDeleted &&
@@ -324,15 +347,31 @@ object ReportGeneratorEngine {
         }
         val periodTerm = selectedMonth.trim().lowercase()
         val isSpecificPeriod = periodTerm.isNotBlank() && periodTerm != "all months" && periodTerm != "all periods"
-        val periodFiltered = if (isSpecificPeriod) {
+        val candidatePool = if (!alwaysUseLatest && isSpecificPeriod) {
             val matchedPeriod = yearResults.filter { res ->
                 val p = res.assessmentPeriod.trim().lowercase()
-                p == periodTerm || p.contains(periodTerm) || periodTerm.contains(p) && p.isNotBlank()
+                p == periodTerm || p.contains(periodTerm) || (periodTerm.contains(p) && p.isNotBlank())
             }
             if (matchedPeriod.isNotEmpty()) matchedPeriod else yearResults
         } else {
             yearResults
         }
+        // Pick strictly ONE single latest assessmentPeriod so ratings never mix across months
+        val latestPeriodKey = candidatePool
+            .groupBy { it.assessmentPeriod.trim() }
+            .maxWithOrNull(
+                compareBy<Map.Entry<String, List<HolisticResultEntity>>>(
+                    { DynamicExaminationEngine.monthOrderIndex(it.key) },
+                    { it.value.maxOfOrNull { r -> r.updatedAt } ?: 0L }
+                )
+            )
+            ?.key
+        val periodFiltered = if (latestPeriodKey != null) {
+            candidatePool.filter { it.assessmentPeriod.trim().equals(latestPeriodKey, ignoreCase = true) }
+        } else {
+            candidatePool
+        }
+        val assessedPeriodLabel = latestPeriodKey?.takeIf { it.isNotBlank() } ?: ""
         val studentResults = periodFiltered.sortedByDescending { it.updatedAt }
 
         val normGrade = gradeName.trim().uppercase()
@@ -470,7 +509,8 @@ object ReportGeneratorEngine {
             mindfulnessAvg = (mindfulnessAvg * 10.0).roundToInt() / 10.0,
             overallScore = overallScore,
             overallLevel = overallLevel,
-            sgiGrowthPercentage = (sgiPct * 10.0).roundToInt() / 10.0
+            sgiGrowthPercentage = (sgiPct * 10.0).roundToInt() / 10.0,
+            assessedPeriodLabel = assessedPeriodLabel
         )
     }
 

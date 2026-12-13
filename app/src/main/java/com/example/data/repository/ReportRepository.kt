@@ -50,7 +50,8 @@ class ReportRepository(
     fun generateReportCard(
         studentId: Long,
         selectedMonth: String,
-        academicYear: String
+        academicYear: String,
+        options: com.example.data.report.ReportGenerationOptions = com.example.data.report.ReportGenerationOptions()
     ): Flow<GeneratedReportCardData?> {
         val assessmentsFlow = assessmentDao.getAssessmentsByAcademicYear(academicYear)
         val studentMarksFlow = marksDao.getAllMarks()
@@ -120,7 +121,8 @@ class ReportRepository(
                 holisticResults = hResults,
                 sgiResults = sgiResults,
                 teacherComment = comment,
-                allStudents = studentsList
+                allStudents = studentsList,
+                options = options
             )
         }
     }

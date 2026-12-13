@@ -49,6 +49,7 @@ data class ReportAttendanceSummary(
     val cumulativeTotalDays: Int,
     val cumulativePresentDays: Int,
     val cumulativeAbsentDays: Int,
+    val cumulativeLeaveDays: Int = 0,
     val cumulativePercentage: Double,
     val statusBadge: String
 )
@@ -74,7 +75,8 @@ data class ReportHcmSummary(
     val mindfulnessAvg: Double,
     val overallScore: Double,
     val overallLevel: String,
-    val sgiGrowthPercentage: Double? = null
+    val sgiGrowthPercentage: Double? = null,
+    val assessedPeriodLabel: String = ""
 )
 
 data class ReportTeacherComments(
@@ -130,6 +132,19 @@ data class PrimaryReportSummary(
     val isG4: Boolean
 )
 
+enum class ReportAttendanceMode {
+    MONTH,
+    CUMULATIVE,
+    BOTH
+}
+
+data class ReportGenerationOptions(
+    val attendanceMode: ReportAttendanceMode = ReportAttendanceMode.BOTH,
+    val selectedMonthlyMonths: List<String> = emptyList(),
+    val alwaysUseLatestHcm: Boolean = false,
+    val useCumulativeSgi: Boolean = true
+)
+
 data class GeneratedReportCardData(
     val student: StudentEntity,
     val gradeName: String,
@@ -144,5 +159,7 @@ data class GeneratedReportCardData(
     val kgSgiSummary: ReportSgiSummary? = null,
     val primaryReportSummary: PrimaryReportSummary? = null,
     val allTestRankSummary: String? = null,
+    val attendanceMode: ReportAttendanceMode = ReportAttendanceMode.BOTH,
+    val useCumulativeSgi: Boolean = true,
     val generatedAt: Long = 0L
 )

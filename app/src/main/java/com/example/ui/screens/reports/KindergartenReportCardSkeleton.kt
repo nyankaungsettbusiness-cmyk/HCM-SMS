@@ -227,66 +227,150 @@ fun KindergartenReportCardSkeleton(
                 }
             }
 
-            // 3. Attendance (Executive Table)
-            PrintSectionTitle(title = "2. Attendance Record")
+            // 3. Attendance (Executive Table — Month / All Months Cumulative / Both)
+            val attHeaderTitle = when (data.attendanceMode) {
+                com.example.data.report.ReportAttendanceMode.CUMULATIVE -> "2. Attendance Record (All Months)"
+                com.example.data.report.ReportAttendanceMode.MONTH -> "2. Attendance Record (${data.selectedMonth.ifBlank { "Month" }})"
+                com.example.data.report.ReportAttendanceMode.BOTH -> "2. Attendance Record"
+            }
+            PrintSectionTitle(title = attHeaderTitle)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .border(1.dp, CrispBorderColor, RoundedCornerShape(4.dp))
                     .clip(RoundedCornerShape(4.dp))
             ) {
-                // Table Header (Ink-Friendly Light Tint)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(SoftTintSurfaceColor)
-                        .padding(vertical = 4.dp, horizontal = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    PrintTableHeaderCell("Total Days", Modifier.weight(1f))
-                    PrintTableHeaderCell("Present Days", Modifier.weight(1f))
-                    PrintTableHeaderCell("Absent Days", Modifier.weight(1f))
-                    PrintTableHeaderCell("Leave Days", Modifier.weight(1f))
-                    PrintTableHeaderCell("Attendance %", Modifier.weight(1.2f))
-                }
-                HorizontalDivider(color = PrimaryPrintHeaderColor, thickness = 1.dp)
-                // Table Data Row
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color.White)
-                        .padding(vertical = 5.dp, horizontal = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    PrintTableCell("${data.attendanceSummary.monthTotalDays}", Modifier.weight(1f))
-                    PrintTableCell("${data.attendanceSummary.monthPresentDays}", Modifier.weight(1f))
-                    PrintTableCell("${data.attendanceSummary.monthAbsentDays}", Modifier.weight(1f))
-                    PrintTableCell("${data.attendanceSummary.monthLeaveDays}", Modifier.weight(1f))
-                    PrintTableCell(
-                        text = "${data.attendanceSummary.monthAttendancePercentage}%",
-                        modifier = Modifier.weight(1.2f),
-                        fontWeight = FontWeight.Bold,
-                        color = PrimaryPrintHeaderColor
-                    )
+                if (data.attendanceMode == com.example.data.report.ReportAttendanceMode.BOTH) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SoftTintSurfaceColor)
+                            .padding(vertical = 4.dp, horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        PrintTableHeaderCell("Period", Modifier.weight(1.25f))
+                        PrintTableHeaderCell("Total Days", Modifier.weight(0.95f))
+                        PrintTableHeaderCell("Present Days", Modifier.weight(1f))
+                        PrintTableHeaderCell("Absent Days", Modifier.weight(0.95f))
+                        PrintTableHeaderCell("Leave Days", Modifier.weight(0.95f))
+                        PrintTableHeaderCell("Attendance %", Modifier.weight(1.1f))
+                    }
+                    HorizontalDivider(color = PrimaryPrintHeaderColor, thickness = 1.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.White)
+                            .padding(vertical = 5.dp, horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PrintTableCell(data.selectedMonth.ifBlank { "Month" }, Modifier.weight(1.25f), fontWeight = FontWeight.SemiBold)
+                        PrintTableCell("${data.attendanceSummary.monthTotalDays}", Modifier.weight(0.95f))
+                        PrintTableCell("${data.attendanceSummary.monthPresentDays}", Modifier.weight(1f))
+                        PrintTableCell("${data.attendanceSummary.monthAbsentDays}", Modifier.weight(0.95f))
+                        PrintTableCell("${data.attendanceSummary.monthLeaveDays}", Modifier.weight(0.95f))
+                        PrintTableCell(
+                            text = "${data.attendanceSummary.monthAttendancePercentage}%",
+                            modifier = Modifier.weight(1.1f),
+                            fontWeight = FontWeight.Bold,
+                            color = PrimaryPrintHeaderColor
+                        )
+                    }
+                    HorizontalDivider(color = Color(0xFFE5E7EB))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(ZebraRowColor)
+                            .padding(vertical = 5.dp, horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PrintTableCell("All Months", Modifier.weight(1.25f), fontWeight = FontWeight.SemiBold)
+                        PrintTableCell("${data.attendanceSummary.cumulativeTotalDays}", Modifier.weight(0.95f))
+                        PrintTableCell("${data.attendanceSummary.cumulativePresentDays}", Modifier.weight(1f))
+                        PrintTableCell("${data.attendanceSummary.cumulativeAbsentDays}", Modifier.weight(0.95f))
+                        PrintTableCell("${data.attendanceSummary.cumulativeLeaveDays}", Modifier.weight(0.95f))
+                        PrintTableCell(
+                            text = "${data.attendanceSummary.cumulativePercentage}%",
+                            modifier = Modifier.weight(1.1f),
+                            fontWeight = FontWeight.Bold,
+                            color = PrimaryPrintHeaderColor
+                        )
+                    }
+                } else {
+                    val isCumOnly = data.attendanceMode == com.example.data.report.ReportAttendanceMode.CUMULATIVE
+                    val totalD = if (isCumOnly) data.attendanceSummary.cumulativeTotalDays else data.attendanceSummary.monthTotalDays
+                    val presentD = if (isCumOnly) data.attendanceSummary.cumulativePresentDays else data.attendanceSummary.monthPresentDays
+                    val absentD = if (isCumOnly) data.attendanceSummary.cumulativeAbsentDays else data.attendanceSummary.monthAbsentDays
+                    val leaveD = if (isCumOnly) data.attendanceSummary.cumulativeLeaveDays else data.attendanceSummary.monthLeaveDays
+                    val pctD = if (isCumOnly) data.attendanceSummary.cumulativePercentage else data.attendanceSummary.monthAttendancePercentage
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(SoftTintSurfaceColor)
+                            .padding(vertical = 4.dp, horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        PrintTableHeaderCell("Total Days", Modifier.weight(1f))
+                        PrintTableHeaderCell("Present Days", Modifier.weight(1f))
+                        PrintTableHeaderCell("Absent Days", Modifier.weight(1f))
+                        PrintTableHeaderCell("Leave Days", Modifier.weight(1f))
+                        PrintTableHeaderCell("Attendance %", Modifier.weight(1.2f))
+                    }
+                    HorizontalDivider(color = PrimaryPrintHeaderColor, thickness = 1.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.White)
+                            .padding(vertical = 5.dp, horizontal = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PrintTableCell("$totalD", Modifier.weight(1f))
+                        PrintTableCell("$presentD", Modifier.weight(1f))
+                        PrintTableCell("$absentD", Modifier.weight(1f))
+                        PrintTableCell("$leaveD", Modifier.weight(1f))
+                        PrintTableCell(
+                            text = "$pctD%",
+                            modifier = Modifier.weight(1.2f),
+                            fontWeight = FontWeight.Bold,
+                            color = PrimaryPrintHeaderColor
+                        )
+                    }
                 }
             }
 
             // 4. SGI (Student Growth Index) - Executive 4-Card KPI Strip
-            PrintSectionTitle(title = "3. Student Growth Index (SGI)")
-            val hasAtt = data.attendanceSummary.monthTotalDays > 0
-            val attPct = if (hasAtt) data.attendanceSummary.monthAttendancePercentage.toInt() else null
+            PrintSectionTitle(
+                title = if (data.useCumulativeSgi) "3. Student Growth Index (SGI • All Tests)" else "3. Student Growth Index (SGI)"
+            )
+            val sgiSummary = data.kgSgiSummary
+            val attDays = if (data.useCumulativeSgi) data.attendanceSummary.cumulativeTotalDays else data.attendanceSummary.monthTotalDays
+            val hasAtt = attDays > 0
+            val attPct = if (hasAtt) {
+                sgiSummary?.attendanceComponentPct?.toInt()
+                    ?: if (data.useCumulativeSgi) data.attendanceSummary.cumulativePercentage.toInt() else data.attendanceSummary.monthAttendancePercentage.toInt()
+            } else null
 
             val acadTable = data.dynamicExamTables.find { it.categoryKey == "MONTHLY_TESTS" }
                 ?: data.dynamicExamTables.firstOrNull()
-            val hasAcad = acadTable != null && acadTable.maxPossibleAcrossExams > 0 && acadTable.totalMarksAcrossExams > 0
-            val acadPct = if (hasAcad) acadTable.overallCategoryAverage.toInt() else data.kgSgiSummary?.academicComponentPct?.toInt()?.takeIf { it > 0 }
+            val hasAcad = (sgiSummary?.academicComponentPct ?: 0.0) > 0.0 ||
+                (acadTable != null && acadTable.maxPossibleAcrossExams > 0 && acadTable.totalMarksAcrossExams > 0)
+            val acadPct = if (hasAcad) {
+                sgiSummary?.academicComponentPct?.toInt()?.takeIf { it > 0 }
+                    ?: acadTable?.overallCategoryAverage?.toInt()
+            } else null
 
-            val hasHcm = data.hcmSummary.pillars.any { p -> p.items.any { it.starRating > 0 } }
-            val hcmPct = if (hasHcm) ((data.hcmSummary.overallScore / 5.0) * 100.0).toInt() else null
+            val hasHcm = data.hcmSummary.overallScore > 0.0 ||
+                data.hcmSummary.pillars.any { p -> p.items.any { it.starRating > 0 } }
+            val hcmPct = if (hasHcm) {
+                sgiSummary?.hcmComponentPct?.toInt()?.takeIf { it > 0 }
+                    ?: ((data.hcmSummary.overallScore / 5.0) * 100.0).toInt()
+            } else null
 
-            val sgiOverallPct = if (hasAtt && hasAcad) {
-                data.kgSgiSummary?.overallSgiPercentage?.toInt()?.takeIf { it > 0 }
+            val sgiOverallPct = if (hasAtt && (hasAcad || hasHcm)) {
+                sgiSummary?.overallSgiPercentage?.toInt()?.takeIf { it > 0 }
                     ?: (((acadPct ?: 0) * 0.4) + ((attPct ?: 0) * 0.3) + ((hcmPct ?: 0) * 0.3)).toInt()
             } else {
                 null
@@ -380,8 +464,16 @@ fun KindergartenReportCardSkeleton(
                         hasValidScores(it)
             }
 
+            val isMultiMonthly = (monthlyTable?.categoryKey == "MONTHLY_TESTS") && ((monthlyTable?.discoveredExams?.size ?: 0) >= 2)
+
             if (isKg) {
-                if (showMonthly && hasMonthly) {
+                if (showMonthly && hasMonthly && isMultiMonthly) {
+                    val kgSubjects = listOf(
+                        "Myanmar", "English (Phonics)", "English (Language)",
+                        "Mathematics", "PE (Additional)", "Music (Additional)"
+                    )
+                    PrintMonthlyMultiColumnTable(data, kgSubjects)
+                } else if (showMonthly && hasMonthly) {
                     // Kindergarten Academic Assessment
                     var coreTotalObtained = 0.0
                     var coreTotalMax = 0.0
@@ -516,7 +608,9 @@ fun KindergartenReportCardSkeleton(
                 }
             } else if (isG1to3 || isG4) {
                 // 1. Monthly Test Section
-                if (showMonthly && hasMonthly) {
+                if (showMonthly && hasMonthly && isMultiMonthly) {
+                    PrintMonthlyMultiColumnTable(data, primarySubjects)
+                } else if (showMonthly && hasMonthly) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -733,7 +827,11 @@ fun KindergartenReportCardSkeleton(
                     }
                 }
             } else if (isG5 || isG6to9) {
-                if (showMonthly && hasMonthly) {
+                if (showMonthly && hasMonthly && isMultiMonthly) {
+                    val defaultSubjects = if (isG6to9) listOf("Myanmar", "English", "Mathematics", "Science", "Geography", "History") else primarySubjects
+                    PrintMonthlyMultiColumnTable(data, defaultSubjects)
+                    Spacer(modifier = Modifier.height(6.dp))
+                } else if (showMonthly && hasMonthly) {
                     val defaultSubjects = if (isG6to9) listOf("Myanmar", "English", "Mathematics", "Science", "Geography", "History") else primarySubjects
                     val defaultRows = getOneLineExamRowsPreview(data, defaultSubjects)
                     if (defaultRows.isNotEmpty()) {
@@ -761,7 +859,11 @@ fun KindergartenReportCardSkeleton(
                     PrintGrade5EnglishInternationalTable(data)
                 }
             } else if (isG10to12) {
-                if (showMonthly && hasMonthly) {
+                if (showMonthly && hasMonthly && isMultiMonthly) {
+                    val g10Subjects = SchoolPolicy.getDefaultSubjectNamesForGrade(data.gradeName, data.student.stream)
+                    PrintMonthlyMultiColumnTable(data, g10Subjects)
+                    Spacer(modifier = Modifier.height(6.dp))
+                } else if (showMonthly && hasMonthly) {
                     val g10Subjects = SchoolPolicy.getDefaultSubjectNamesForGrade(data.gradeName, data.student.stream)
                     val defaultRows = getOneLineExamRowsPreview(data, g10Subjects)
                     if (defaultRows.isNotEmpty()) {
@@ -789,7 +891,10 @@ fun KindergartenReportCardSkeleton(
                     PrintGrade5EnglishInternationalTable(data)
                 }
             } else {
-                if (showMonthly && hasMonthly) {
+                if (showMonthly && hasMonthly && isMultiMonthly) {
+                    val defaultSubjects = listOf("Myanmar", "English", "Mathematics", "Science", "Social Studies")
+                    PrintMonthlyMultiColumnTable(data, defaultSubjects)
+                } else if (showMonthly && hasMonthly) {
                     val defaultSubjects = listOf("Myanmar", "English", "Mathematics", "Science", "Social Studies")
                     val defaultRows = getOneLineExamRowsPreview(data, defaultSubjects)
                     if (defaultRows.isNotEmpty()) {
@@ -842,7 +947,8 @@ fun KindergartenReportCardSkeleton(
         // ================= A4 PAGE 2 =================
         A4PaperSheet(pageNumber = 2, totalPages = 2) {
             // 6. Holistic Assessment (HCM) — Numbered Checklist + Pillar Avg Badge
-            PrintSectionTitle(title = "5. Holistic Assessment (HCM)")
+            val hcmPeriodSuffix = if (data.hcmSummary.assessedPeriodLabel.isNotBlank()) " — ${data.hcmSummary.assessedPeriodLabel}" else ""
+            PrintSectionTitle(title = "5. Holistic Assessment (HCM)$hcmPeriodSuffix")
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1855,6 +1961,75 @@ private fun PrintGrade5EnglishInternationalTable(data: GeneratedReportCardData) 
 
     if (customExams.isNotEmpty()) {
         PrintEnglishInternationalTable(customExams = customExams)
+    }
+}
+
+@Composable
+private fun PrintMonthlyMultiColumnTable(
+    data: GeneratedReportCardData,
+    subjects: List<String>
+) {
+    val t = data.dynamicExamTables.find { it.categoryKey == "MONTHLY_TESTS" } ?: return
+    if (t.discoveredExams.isEmpty()) return
+
+    val completedCols = mutableListOf<MultiExamColData>()
+    t.discoveredExams.forEachIndexed { idx, examName ->
+        val scores = mutableMapOf<String, Double>()
+        var distCount = 0
+        subjects.forEach { sub ->
+            val row = t.subjectRows.find { s ->
+                s.subjectName.equals(sub, ignoreCase = true) ||
+                    (sub == "Mathematics" && s.subjectName.equals("Math", ignoreCase = true)) ||
+                    (sub == "English (Phonics)" && s.subjectName.contains("Phonics", ignoreCase = true)) ||
+                    (sub == "English (Language)" && s.subjectName.contains("Language", ignoreCase = true)) ||
+                    (sub == "PE (Additional)" && (s.subjectName.equals("PE", ignoreCase = true) || s.subjectName.contains("Physical", ignoreCase = true))) ||
+                    (sub == "Music (Additional)" && s.subjectName.contains("Music", ignoreCase = true)) ||
+                    (sub == "Social Studies" && (s.subjectName.contains("Social", ignoreCase = true) || s.subjectName.contains("Geo", ignoreCase = true))) ||
+                    (sub == "Geography" && (s.subjectName.contains("Geo", ignoreCase = true) || s.subjectName.contains("Social", ignoreCase = true))) ||
+                    (sub == "History" && (s.subjectName.contains("Hist", ignoreCase = true) || s.subjectName.contains("Social", ignoreCase = true))) ||
+                    (sub.contains("Bio", ignoreCase = true) && s.subjectName.contains("Bio", ignoreCase = true)) ||
+                    (sub.contains("Econ", ignoreCase = true) && s.subjectName.contains("Econ", ignoreCase = true)) ||
+                    (sub == "Chemistry" && s.subjectName.contains("Chem", ignoreCase = true)) ||
+                    (sub == "Physics" && s.subjectName.contains("Phys", ignoreCase = true))
+            }
+            val scoreForExam = row?.examScores?.get(examName)
+            if (scoreForExam != null && scoreForExam > 0.0) {
+                scores[sub] = scoreForExam
+                if (DynamicExaminationEngine.isDistinctionScore(scoreForExam, 100.0, data.gradeName, sub, row.distinctionThresholdPct)) {
+                    distCount++
+                }
+            }
+        }
+        if (scores.isNotEmpty()) {
+            val totalVal = scores.values.sum()
+            val fallbackRank = if (t.classRank != null && t.totalStudentsInClass != null) "${t.classRank}/${t.totalStudentsInClass}" else if (t.classRank != null) "${t.classRank}" else "-"
+            val rStr = t.examRanks[examName] ?: fallbackRank
+            val cleanTitle = examName
+                .replace(Regex("(?i)\\b(Monthly\\s+Tests?|Monthly\\s+Assessment|Assessment|Monthly)\\b"), "")
+                .trim()
+                .ifBlank { examName.ifBlank { "Month ${idx + 1}" } }
+            completedCols.add(
+                MultiExamColData(
+                    title = cleanTitle,
+                    subjectScores = scores,
+                    totalStr = if (totalVal % 1.0 == 0.0) "${totalVal.toInt()}" else "$totalVal",
+                    rankStr = rStr,
+                    distinctionStr = "$distCount"
+                )
+            )
+        }
+    }
+
+    if (completedCols.isNotEmpty()) {
+        PrintMultiColumnAssessmentTable(
+            sectionTitle = "Monthly Assessment",
+            subjects = subjects,
+            completedCols = completedCols,
+            showAverageColumn = (completedCols.size >= 4),
+            rankLabel = "Rank",
+            showDistinctionRow = true,
+            gradeName = data.gradeName
+        )
     }
 }
 

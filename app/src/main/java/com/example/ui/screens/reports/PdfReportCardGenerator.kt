@@ -431,9 +431,15 @@ object PdfReportCardGenerator {
         ctx.curY = startY + secHeight
     }
 
-    // 3. Attendance Record Section
+    // 3. Attendance Record Table (Month / All Months Cumulative / Both)
     private fun drawAttendanceRecord(ctx: PdfRenderContext, data: GeneratedReportCardData) {
-        val secHeight = 22f + 42f + 14f
+        val isBoth = data.attendanceMode == com.example.data.report.ReportAttendanceMode.BOTH
+        val isCumOnly = data.attendanceMode == com.example.data.report.ReportAttendanceMode.CUMULATIVE
+        val attHeaderHeight = 20f
+        val attRowHeight = 20f
+        val rowCount = if (isBoth) 2 else 1
+        val attBoxHeight = attHeaderHeight + (attRowHeight * rowCount)
+        val secHeight = 22f + attBoxHeight + 14f
         ctx.ensureSpace(secHeight)
 
         val canvas = ctx.canvas
@@ -486,36 +492,99 @@ object PdfReportCardGenerator {
                 isAntiAlias = true
             }
 
-            val curY = drawSectionHeaderBar(canvas, "2. Attendance Record", startY)
+            val sectionTitle = when (data.attendanceMode) {
+                com.example.data.report.ReportAttendanceMode.CUMULATIVE -> "2. Attendance Record (All Months)"
+                com.example.data.report.ReportAttendanceMode.MONTH -> "2. Attendance Record (${data.selectedMonth.ifBlank { "Month" }})"
+                com.example.data.report.ReportAttendanceMode.BOTH -> "2. Attendance Record"
+            }
+            val curY = drawSectionHeaderBar(canvas, sectionTitle, startY)
 
             val attBoxTop = curY
-            val attHeaderHeight = 20f
-            val attRowHeight = 22f
-            val attBoxHeight = attHeaderHeight + attRowHeight
-
             canvas.drawRect(MARGIN_LEFT, attBoxTop, MARGIN_RIGHT, attBoxTop + attHeaderHeight, headerBgPaint)
             canvas.drawLine(MARGIN_LEFT, attBoxTop + attHeaderHeight, MARGIN_RIGHT, attBoxTop + attHeaderHeight, headerRulePaint)
-            canvas.drawRect(MARGIN_LEFT, attBoxTop, MARGIN_RIGHT, attBoxTop + attBoxHeight, borderPaint)
 
-            val attCols = listOf("Total Days", "Present Days", "Absent Days", "Leave Days", "Attendance %")
-            val attColWidth = CONTENT_WIDTH / 5f
+            if (isBoth) {
+                val colWidths = listOf(105f, 76f, 82f, 82f, 76f, 94f)
+                val attCols = listOf("Period", "Total Days", "Present Days", "Absent Days", "Leave Days", "Attendance %")
+                val row1Y = attBoxTop + attHeaderHeight
+                val row2Y = row1Y + attRowHeight
 
-            attCols.forEachIndexed { i, title ->
-                val cellCx = MARGIN_LEFT + (i + 0.5f) * attColWidth
-                canvas.drawText(title, cellCx, attBoxTop + 13.5f, tableHeaderPaint)
-                if (i > 0) {
-                    canvas.drawLine(MARGIN_LEFT + i * attColWidth, attBoxTop + attHeaderHeight, MARGIN_LEFT + i * attColWidth, attBoxTop + attBoxHeight, innerLinePaint)
+                val zebraPaint = Paint().apply { color = COLOR_ZEBRA_BG; style = Paint.Style.FILL }
+                canvas.drawRect(MARGIN_LEFT, row2Y, MARGIN_RIGHT, row2Y + attRowHeight, zebraPaint)
+
+                var curX = MARGIN_LEFT
+                attCols.forEachIndexed { i, title ->
+                    val w = colWidths[i]
+                    canvas.drawText(title, curX + w / 2f, attBoxTop + 13.5f, tableHeaderPaint)
+                    if (i > 0) {
+                        canvas.drawLine(curX, attBoxTop + attHeaderHeight, curX, attBoxTop + attBoxHeight, innerLinePaint)
+                    }
+                    curX += w
                 }
+                canvas.drawLine(MARGIN_LEFT, row2Y, MARGIN_RIGHT, row2Y, innerLinePaint)
+
+                val periodLabelPaint = TextPaint(tableCellTextPaint).apply { isFakeBoldText = true }
+                val rows = listOf(
+                    listOf(
+                        data.selectedMonth.ifBlank { "Month" },
+                        "${data.attendanceSummary.monthTotalDays}",
+                        "${data.attendanceSummary.monthPresentDays}",
+                        "${data.attendanceSummary.monthAbsentDays}",
+                        "${data.attendanceSummary.monthLeaveDays}",
+                        "${data.attendanceSummary.monthAttendancePercentage}%"
+                    ),
+                    listOf(
+                        "All Months",
+                        "${data.attendanceSummary.cumulativeTotalDays}",
+                        "${data.attendanceSummary.cumulativePresentDays}",
+                        "${data.attendanceSummary.cumulativeAbsentDays}",
+                        "${data.attendanceSummary.cumulativeLeaveDays}",
+                        "${data.attendanceSummary.cumulativePercentage}%"
+                    )
+                )
+                rows.forEachIndexed { rIdx, vals ->
+                    val baseLineY = (if (rIdx == 0) row1Y else row2Y) + 13.5f
+                    var vx = MARGIN_LEFT
+                    vals.forEachIndexed { cIdx, textVal ->
+                        val w = colWidths[cIdx]
+                        val p = when {
+                            cIdx == 5 -> attHighlightPaint
+                            cIdx == 0 -> periodLabelPaint
+                            else -> tableCellTextPaint
+                        }
+                        canvas.drawText(textVal, vx + w / 2f, baseLineY, p)
+                        vx += w
+                    }
+                }
+            } else {
+                val attCols = listOf("Total Days", "Present Days", "Absent Days", "Leave Days", "Attendance %")
+                val attColWidth = CONTENT_WIDTH / 5f
+
+                attCols.forEachIndexed { i, title ->
+                    val cellCx = MARGIN_LEFT + (i + 0.5f) * attColWidth
+                    canvas.drawText(title, cellCx, attBoxTop + 13.5f, tableHeaderPaint)
+                    if (i > 0) {
+                        canvas.drawLine(MARGIN_LEFT + i * attColWidth, attBoxTop + attHeaderHeight, MARGIN_LEFT + i * attColWidth, attBoxTop + attBoxHeight, innerLinePaint)
+                    }
+                }
+
+                canvas.drawLine(MARGIN_LEFT, attBoxTop + attHeaderHeight, MARGIN_RIGHT, attBoxTop + attHeaderHeight, innerLinePaint)
+
+                val attDataY = attBoxTop + attHeaderHeight + 14f
+                val totalD = if (isCumOnly) data.attendanceSummary.cumulativeTotalDays else data.attendanceSummary.monthTotalDays
+                val presentD = if (isCumOnly) data.attendanceSummary.cumulativePresentDays else data.attendanceSummary.monthPresentDays
+                val absentD = if (isCumOnly) data.attendanceSummary.cumulativeAbsentDays else data.attendanceSummary.monthAbsentDays
+                val leaveD = if (isCumOnly) data.attendanceSummary.cumulativeLeaveDays else data.attendanceSummary.monthLeaveDays
+                val pctD = if (isCumOnly) data.attendanceSummary.cumulativePercentage else data.attendanceSummary.monthAttendancePercentage
+
+                canvas.drawText("$totalD", MARGIN_LEFT + 0.5f * attColWidth, attDataY, tableCellTextPaint)
+                canvas.drawText("$presentD", MARGIN_LEFT + 1.5f * attColWidth, attDataY, tableCellTextPaint)
+                canvas.drawText("$absentD", MARGIN_LEFT + 2.5f * attColWidth, attDataY, tableCellTextPaint)
+                canvas.drawText("$leaveD", MARGIN_LEFT + 3.5f * attColWidth, attDataY, tableCellTextPaint)
+                canvas.drawText("$pctD%", MARGIN_LEFT + 4.5f * attColWidth, attDataY, attHighlightPaint)
             }
 
-            canvas.drawLine(MARGIN_LEFT, attBoxTop + attHeaderHeight, MARGIN_RIGHT, attBoxTop + attHeaderHeight, innerLinePaint)
-
-            val attDataY = attBoxTop + attHeaderHeight + 15f
-            canvas.drawText("${data.attendanceSummary.monthTotalDays}", MARGIN_LEFT + 0.5f * attColWidth, attDataY, tableCellTextPaint)
-            canvas.drawText("${data.attendanceSummary.monthPresentDays}", MARGIN_LEFT + 1.5f * attColWidth, attDataY, tableCellTextPaint)
-            canvas.drawText("${data.attendanceSummary.monthAbsentDays}", MARGIN_LEFT + 2.5f * attColWidth, attDataY, tableCellTextPaint)
-            canvas.drawText("${data.attendanceSummary.monthLeaveDays}", MARGIN_LEFT + 3.5f * attColWidth, attDataY, tableCellTextPaint)
-            canvas.drawText("${data.attendanceSummary.monthAttendancePercentage}%", MARGIN_LEFT + 4.5f * attColWidth, attDataY, attHighlightPaint)
+            canvas.drawRect(MARGIN_LEFT, attBoxTop, MARGIN_RIGHT, attBoxTop + attBoxHeight, borderPaint)
         }
 
         ctx.curY = startY + secHeight
@@ -531,21 +600,40 @@ object PdfReportCardGenerator {
         val startY = ctx.curY
 
         if (canvas != null) {
-            val curY = drawSectionHeaderBar(canvas, "3. Student Growth Index (SGI)", startY)
+            val sgiHeader = if (data.useCumulativeSgi) {
+                "3. Student Growth Index (SGI • All Tests)"
+            } else {
+                "3. Student Growth Index (SGI)"
+            }
+            val curY = drawSectionHeaderBar(canvas, sgiHeader, startY)
 
-            val hasAtt = data.attendanceSummary.monthTotalDays > 0
-            val attPct = if (hasAtt) data.attendanceSummary.monthAttendancePercentage.toInt() else null
+            val sgiSummary = data.kgSgiSummary
+            val attDays = if (data.useCumulativeSgi) data.attendanceSummary.cumulativeTotalDays else data.attendanceSummary.monthTotalDays
+            val hasAtt = attDays > 0
+            val attPct = if (hasAtt) {
+                if (sgiSummary != null) sgiSummary.attendanceComponentPct.toInt()
+                else if (data.useCumulativeSgi) data.attendanceSummary.cumulativePercentage.toInt()
+                else data.attendanceSummary.monthAttendancePercentage.toInt()
+            } else null
 
             val acadTable = data.dynamicExamTables.find { it.categoryKey == "MONTHLY_TESTS" }
                 ?: data.dynamicExamTables.firstOrNull()
-            val hasAcad = acadTable != null && acadTable.maxPossibleAcrossExams > 0 && acadTable.totalMarksAcrossExams > 0
-            val acadPct = if (hasAcad) acadTable.overallCategoryAverage.toInt() else data.kgSgiSummary?.academicComponentPct?.toInt()?.takeIf { it > 0 }
+            val hasAcad = (sgiSummary?.academicComponentPct ?: 0.0) > 0.0 ||
+                (acadTable != null && acadTable.maxPossibleAcrossExams > 0 && acadTable.totalMarksAcrossExams > 0)
+            val acadPct = if (hasAcad) {
+                sgiSummary?.academicComponentPct?.toInt()?.takeIf { it > 0 }
+                    ?: acadTable?.overallCategoryAverage?.toInt()
+            } else null
 
-            val hasHcm = data.hcmSummary.pillars.any { p -> p.items.any { it.starRating > 0 } }
-            val hcmPct = if (hasHcm) ((data.hcmSummary.overallScore / 5.0) * 100.0).toInt() else null
+            val hasHcm = data.hcmSummary.overallScore > 0.0 ||
+                data.hcmSummary.pillars.any { p -> p.items.any { it.starRating > 0 } }
+            val hcmPct = if (hasHcm) {
+                sgiSummary?.hcmComponentPct?.toInt()?.takeIf { it > 0 }
+                    ?: ((data.hcmSummary.overallScore / 5.0) * 100.0).toInt()
+            } else null
 
-            val sgiOverallPct = if (hasAtt && hasAcad) {
-                data.kgSgiSummary?.overallSgiPercentage?.toInt()?.takeIf { it > 0 }
+            val sgiOverallPct = if (hasAtt && (hasAcad || hasHcm)) {
+                sgiSummary?.overallSgiPercentage?.toInt()?.takeIf { it > 0 }
                     ?: (((acadPct ?: 0) * 0.4) + ((attPct ?: 0) * 0.3) + ((hcmPct ?: 0) * 0.3)).toInt()
             } else {
                 null
@@ -718,8 +806,19 @@ object PdfReportCardGenerator {
                     hasValidScores(it)
         }
 
+        val isMultiMonthly = (monthlyTable?.categoryKey == "MONTHLY_TESTS") && ((monthlyTable?.discoveredExams?.size ?: 0) >= 2)
+
         if (isKg) {
-            if (showMonthly && hasMonthly) {
+            if (showMonthly && hasMonthly && isMultiMonthly) {
+                val kgMultiSubjects = listOf(
+                    "Myanmar", "English (Phonics)", "English (Language)",
+                    "Mathematics", "PE (Additional)", "Music (Additional)"
+                )
+                val multiH = 22f + 20f + (kgMultiSubjects.size + 3) * 17f + 10f
+                ctx.ensureSpace(multiH)
+                curY = drawMonthlyMultiColumnTable(ctx.canvas, ctx.curY, data, kgMultiSubjects, borderPaint, innerLinePaint)
+                ctx.curY = curY
+            } else if (showMonthly && hasMonthly) {
                 val requiredSubjects = listOf(
                     "Myanmar" to true,
                     "English (Phonics)" to true,
@@ -895,7 +994,12 @@ object PdfReportCardGenerator {
             }
         } else if (isG1to3 || isG4) {
 
-            if (showMonthly && hasMonthly) {
+            if (showMonthly && hasMonthly && isMultiMonthly) {
+                val multiH = 22f + 20f + (primaryCoreSubjects.size + 3) * 17f + 10f
+                ctx.ensureSpace(multiH)
+                curY = drawMonthlyMultiColumnTable(ctx.canvas, ctx.curY, data, primaryCoreSubjects, borderPaint, innerLinePaint)
+                ctx.curY = curY
+            } else if (showMonthly && hasMonthly) {
                 val boxHeight = acadHeaderHeight + (primaryCoreSubjects.size * rowHeight) + summaryBarHeight
 
                 ctx.ensureSpace(boxHeight)
@@ -1087,7 +1191,12 @@ object PdfReportCardGenerator {
                 ctx.curY = curY
             }
         } else if (isG5 || isG6to9) {
-            if (showMonthly && hasMonthly) {
+            if (showMonthly && hasMonthly && isMultiMonthly) {
+                val multiH = 22f + 20f + (academicSubjects.size + 3) * 17f + 10f
+                ctx.ensureSpace(multiH)
+                curY = drawMonthlyMultiColumnTable(ctx.canvas, ctx.curY, data, academicSubjects, borderPaint, innerLinePaint)
+                ctx.curY = curY
+            } else if (showMonthly && hasMonthly) {
                 val defaultRows = getOneLineExamRows(data, academicSubjects)
                 val oneLineH = 20f + (defaultRows.size * 18f) + 8f
                 ctx.ensureSpace(oneLineH)
@@ -1138,7 +1247,12 @@ object PdfReportCardGenerator {
                 ctx.curY = curY
             }
         } else if (isG10to12) {
-            if (showMonthly && hasMonthly) {
+            if (showMonthly && hasMonthly && isMultiMonthly) {
+                val multiH = 22f + 20f + (academicSubjects.size + 3) * 17f + 10f
+                ctx.ensureSpace(multiH)
+                curY = drawMonthlyMultiColumnTable(ctx.canvas, ctx.curY, data, academicSubjects, borderPaint, innerLinePaint)
+                ctx.curY = curY
+            } else if (showMonthly && hasMonthly) {
                 val defaultRows = getOneLineExamRows(data, academicSubjects)
                 val oneLineH = 20f + (defaultRows.size * 18f) + 8f
                 ctx.ensureSpace(oneLineH)
@@ -1189,7 +1303,12 @@ object PdfReportCardGenerator {
                 ctx.curY = curY
             }
         } else {
-            if (showMonthly) {
+            if (showMonthly && isMultiMonthly) {
+                val multiH = 22f + 20f + (academicSubjects.size + 3) * 17f + 10f
+                ctx.ensureSpace(multiH)
+                curY = drawMonthlyMultiColumnTable(ctx.canvas, ctx.curY, data, academicSubjects, borderPaint, innerLinePaint)
+                ctx.curY = curY
+            } else if (showMonthly) {
                 val defaultRows = getOneLineExamRows(data, academicSubjects)
                 val oneLineH = 20f + (defaultRows.size * 18f) + 8f
                 ctx.ensureSpace(oneLineH)
@@ -1361,7 +1480,8 @@ object PdfReportCardGenerator {
         } ?: 20f
         ctx.ensureSpace(22f + pHeaderHeight + firstItemH + 6f)
 
-        var curY = drawSectionHeaderBar(ctx.canvas, "5. Holistic Assessment (HCM)", ctx.curY)
+        val hcmPeriodSuffix = if (data.hcmSummary.assessedPeriodLabel.isNotBlank()) " — ${data.hcmSummary.assessedPeriodLabel}" else ""
+        var curY = drawSectionHeaderBar(ctx.canvas, "5. Holistic Assessment (HCM)$hcmPeriodSuffix", ctx.curY)
 
         fun drawPillarHeader(title: String, avgStr: String, y: Float) {
             val c = ctx.canvas ?: return
@@ -2721,5 +2841,80 @@ object PdfReportCardGenerator {
         }
 
         return boxTop + tableH + 8f
+    }
+
+    private fun drawMonthlyMultiColumnTable(
+        canvas: Canvas?,
+        startY: Float,
+        data: GeneratedReportCardData,
+        subjects: List<String>,
+        borderPaint: Paint,
+        innerLinePaint: Paint
+    ): Float {
+        val t = data.dynamicExamTables.find { it.categoryKey == "MONTHLY_TESTS" } ?: return startY
+        if (t.discoveredExams.isEmpty()) return startY
+
+        val completedCols = mutableListOf<MultiExamColData>()
+        t.discoveredExams.forEachIndexed { idx, examName ->
+            val scores = mutableMapOf<String, Double?>()
+            var distCount = 0
+            subjects.forEach { sub ->
+                val row = t.subjectRows.find { s ->
+                    s.subjectName.equals(sub, ignoreCase = true) ||
+                        (sub == "Mathematics" && s.subjectName.equals("Math", ignoreCase = true)) ||
+                        (sub == "English (Phonics)" && s.subjectName.contains("Phonics", ignoreCase = true)) ||
+                        (sub == "English (Language)" && s.subjectName.contains("Language", ignoreCase = true)) ||
+                        (sub == "PE (Additional)" && (s.subjectName.equals("PE", ignoreCase = true) || s.subjectName.contains("Physical", ignoreCase = true))) ||
+                        (sub == "Music (Additional)" && s.subjectName.contains("Music", ignoreCase = true)) ||
+                        (sub == "Social Studies" && (s.subjectName.contains("Social", ignoreCase = true) || s.subjectName.contains("Geo", ignoreCase = true))) ||
+                        (sub == "Geography" && (s.subjectName.contains("Geo", ignoreCase = true) || s.subjectName.contains("Social", ignoreCase = true))) ||
+                        (sub == "History" && (s.subjectName.contains("Hist", ignoreCase = true) || s.subjectName.contains("Social", ignoreCase = true))) ||
+                        (sub.contains("Bio", ignoreCase = true) && s.subjectName.contains("Bio", ignoreCase = true)) ||
+                        (sub.contains("Econ", ignoreCase = true) && s.subjectName.contains("Econ", ignoreCase = true)) ||
+                        (sub == "Chemistry" && s.subjectName.contains("Chem", ignoreCase = true)) ||
+                        (sub == "Physics" && s.subjectName.contains("Phys", ignoreCase = true))
+                }
+                val scoreForExam = row?.examScores?.get(examName)
+                scores[sub] = scoreForExam
+                if (scoreForExam != null && DynamicExaminationEngine.isDistinctionScore(scoreForExam, 100.0, data.gradeName, sub, row.distinctionThresholdPct)) {
+                    distCount++
+                }
+            }
+            val validScores = scores.values.filterNotNull()
+            if (validScores.isNotEmpty()) {
+                val totalVal = validScores.sum()
+                val fallbackRank = if (t.classRank != null && t.totalStudentsInClass != null) "${t.classRank}/${t.totalStudentsInClass}" else if (t.classRank != null) "${t.classRank}" else "-"
+                val rStr = t.examRanks[examName] ?: fallbackRank
+                val cleanTitle = examName
+                    .replace(Regex("(?i)\\b(Monthly\\s+Tests?|Monthly\\s+Assessment|Assessment|Monthly)\\b"), "")
+                    .trim()
+                    .ifBlank { examName.ifBlank { "Month ${idx + 1}" } }
+                completedCols.add(
+                    MultiExamColData(
+                        title = cleanTitle,
+                        subjectScores = scores,
+                        totalStr = if (totalVal % 1.0 == 0.0) "${totalVal.toInt()}" else "$totalVal",
+                        rankStr = rStr,
+                        distinctionStr = "$distCount"
+                    )
+                )
+            }
+        }
+
+        if (completedCols.isEmpty()) return startY
+
+        return drawMultiColumnAssessmentTable(
+            canvas = canvas,
+            startY = startY,
+            sectionTitle = "Monthly Assessment",
+            subjects = subjects,
+            completedCols = completedCols,
+            borderPaint = borderPaint,
+            innerLinePaint = innerLinePaint,
+            showAverageColumn = (completedCols.size >= 4),
+            rankLabel = "Rank",
+            showDistinctionRow = true,
+            gradeName = data.gradeName
+        )
     }
 }

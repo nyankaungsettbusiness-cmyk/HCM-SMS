@@ -23,6 +23,16 @@ object ReportAssessmentVisibilityManager {
     const val KEY_CET_3 = "show_cet_3"
     const val KEY_CET_4 = "show_cet_4"
 
+    const val KEY_ATTENDANCE_MODE = "report_attendance_mode"
+    const val KEY_MONTHLY_COMPARE_MONTHS = "report_monthly_compare_months"
+    const val KEY_HCM_LATEST_ONLY = "report_hcm_latest_only"
+    const val KEY_SGI_CUMULATIVE = "report_sgi_cumulative"
+
+    val ACADEMIC_MONTH_ORDER = listOf(
+        "June", "July", "August", "September", "October", "November",
+        "December", "January", "February", "March", "April", "May"
+    )
+
     private fun getPrefs(context: Context): SharedPreferences {
         return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
     }
@@ -91,6 +101,56 @@ object ReportAssessmentVisibilityManager {
             KEY_CET_TEST to prefs.getBoolean(KEY_CET_TEST, true),
             KEY_LCT to prefs.getBoolean(KEY_LCT, true),
             KEY_CUSTOM_EXAM to prefs.getBoolean(KEY_CUSTOM_EXAM, true)
+        )
+    }
+
+    fun getAttendanceMode(context: Context): ReportAttendanceMode {
+        val raw = getPrefs(context).getString(KEY_ATTENDANCE_MODE, ReportAttendanceMode.BOTH.name)
+        return try {
+            ReportAttendanceMode.valueOf(raw ?: ReportAttendanceMode.BOTH.name)
+        } catch (_: Exception) {
+            ReportAttendanceMode.BOTH
+        }
+    }
+
+    fun setAttendanceMode(context: Context, mode: ReportAttendanceMode) {
+        getPrefs(context).edit().putString(KEY_ATTENDANCE_MODE, mode.name).apply()
+    }
+
+    fun getSelectedMonthlyMonths(context: Context): List<String> {
+        val raw = getPrefs(context).getString(KEY_MONTHLY_COMPARE_MONTHS, "").orEmpty()
+        if (raw.isBlank()) return emptyList()
+        val chosen = raw.split(",").map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        return ACADEMIC_MONTH_ORDER.filter { m -> chosen.any { it.equals(m, ignoreCase = true) } }.take(4)
+    }
+
+    fun setSelectedMonthlyMonths(context: Context, months: List<String>) {
+        val normalized = ACADEMIC_MONTH_ORDER.filter { m -> months.any { it.equals(m, ignoreCase = true) } }.take(4)
+        getPrefs(context).edit().putString(KEY_MONTHLY_COMPARE_MONTHS, normalized.joinToString(",")).apply()
+    }
+
+    fun getAlwaysUseLatestHcm(context: Context): Boolean {
+        return getPrefs(context).getBoolean(KEY_HCM_LATEST_ONLY, false)
+    }
+
+    fun setAlwaysUseLatestHcm(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_HCM_LATEST_ONLY, enabled).apply()
+    }
+
+    fun getUseCumulativeSgi(context: Context): Boolean {
+        return getPrefs(context).getBoolean(KEY_SGI_CUMULATIVE, true)
+    }
+
+    fun setUseCumulativeSgi(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_SGI_CUMULATIVE, enabled).apply()
+    }
+
+    fun loadReportOptions(context: Context): ReportGenerationOptions {
+        return ReportGenerationOptions(
+            attendanceMode = getAttendanceMode(context),
+            selectedMonthlyMonths = getSelectedMonthlyMonths(context),
+            alwaysUseLatestHcm = getAlwaysUseLatestHcm(context),
+            useCumulativeSgi = getUseCumulativeSgi(context)
         )
     }
 }
