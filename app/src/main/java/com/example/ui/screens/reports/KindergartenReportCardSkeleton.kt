@@ -727,6 +727,34 @@ fun KindergartenReportCardSkeleton(
                     }
                 }
             }
+
+            val allTestRankStr = data.allTestRankSummary
+            if (!allTestRankStr.isNullOrBlank() && data.dynamicExamTables.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, Color(0xFF9CA3AF), RoundedCornerShape(3.dp))
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color(0xFFF3F4F6))
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "All Test Ranking",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF1E3A8A)
+                    )
+                    Text(
+                        text = allTestRankStr,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF111827)
+                    )
+                }
+            }
         }
 
         // ================= A4 PAGE 2 =================
@@ -758,7 +786,7 @@ fun KindergartenReportCardSkeleton(
                             )
                         }
                         HorizontalDivider(color = Color(0xFF9CA3AF))
-                        pillarSummary.items.take(5).forEachIndexed { itemIdx, item ->
+                        pillarSummary.items.forEachIndexed { itemIdx, item ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -776,7 +804,7 @@ fun KindergartenReportCardSkeleton(
                                 )
                                 CompactStarRatingRow(rating = item.starRating, maxStars = item.maxStars)
                             }
-                            if (itemIdx < pillarSummary.items.take(5).size - 1) {
+                            if (itemIdx < pillarSummary.items.size - 1) {
                                 HorizontalDivider(color = Color(0xFFF3F4F6))
                             }
                         }
@@ -1072,13 +1100,14 @@ private fun getOneLineExamRowsPreview(
                     if (validScores.isNotEmpty()) {
                         val totalVal = validScores.sum()
                         val distCount = validScores.count { it >= 80.0 }
-                        val rankStr = if (table.classRank != null && table.totalStudentsInClass != null) {
+                        val fallbackRank = if (table.classRank != null && table.totalStudentsInClass != null) {
                             "${table.classRank}/${table.totalStudentsInClass}"
                         } else if (table.classRank != null) {
                             "${table.classRank}"
                         } else {
                             "-"
                         }
+                        val rankStr = table.examRanks[examName] ?: fallbackRank
 
                         fun fmt(d: Double?) = if (d == null) "-" else if (d % 1.0 == 0.0) "${d.toInt()}" else "$d"
 
@@ -1117,13 +1146,14 @@ private fun getOneLineExamRowsPreview(
                 val totalVal = validScores.sum()
                 val distCount = validScores.count { it >= 80.0 }
 
-                val rankStr = if (table.classRank != null && table.totalStudentsInClass != null) {
+                val fallbackRank = if (table.classRank != null && table.totalStudentsInClass != null) {
                     "${table.classRank}/${table.totalStudentsInClass}"
                 } else if (table.classRank != null) {
                     "${table.classRank}"
                 } else {
                     "-"
                 }
+                val rankStr = table.examRanks[examName] ?: fallbackRank
 
                 fun fmt(d: Double?) = if (d == null) "-" else if (d % 1.0 == 0.0) "${d.toInt()}" else "$d"
 
@@ -1415,7 +1445,8 @@ private fun PrintPilotTable(
                     }
                     if (scores.isNotEmpty()) {
                         val totalVal = scores.values.sum()
-                        val rStr = if (t.classRank != null && t.totalStudentsInClass != null) "${t.classRank}/${t.totalStudentsInClass}" else if (t.classRank != null) "${t.classRank}" else "-"
+                        val fallbackRank = if (t.classRank != null && t.totalStudentsInClass != null) "${t.classRank}/${t.totalStudentsInClass}" else if (t.classRank != null) "${t.classRank}" else "-"
+                        val rStr = t.examRanks[examName] ?: fallbackRank
                         val dist = scores.values.count { it >= 80.0 }
                         val displayTitle = examName.replace("Secondary ", "").replace("High School ", "").replace("G12 ", "").replace("G10 ", "")
                         cols.add(
@@ -1513,7 +1544,8 @@ private fun PrintCetTable(
                     }
                     if (scores.isNotEmpty()) {
                         val totalVal = scores.values.sum()
-                        val rStr = if (t.classRank != null && t.totalStudentsInClass != null) "${t.classRank}/${t.totalStudentsInClass}" else if (t.classRank != null) "${t.classRank}" else "-"
+                        val fallbackRank = if (t.classRank != null && t.totalStudentsInClass != null) "${t.classRank}/${t.totalStudentsInClass}" else if (t.classRank != null) "${t.classRank}" else "-"
+                        val rStr = t.examRanks[examName] ?: fallbackRank
                         val dist = scores.values.count { it >= 80.0 }
                         val displayTitle = examName.replace("Secondary ", "").replace("High School ", "").replace("G12 ", "").replace("G10 ", "")
                         cols.add(

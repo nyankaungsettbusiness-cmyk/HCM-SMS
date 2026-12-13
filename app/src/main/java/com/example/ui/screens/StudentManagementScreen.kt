@@ -2376,18 +2376,17 @@ fun AttendanceDataTab(
     academicYear: String,
     attendanceRecords: List<AttendanceRecordEntity>
 ) {
-    val totalRecords = attendanceRecords.size
-    val presentCount = attendanceRecords.count { it.status == AttendanceStatus.PRESENT }
-    val absentCount = attendanceRecords.count { it.status == AttendanceStatus.ABSENT }
-    val leaveCount = attendanceRecords.count { it.status == AttendanceStatus.LEAVE }
-    val lateCount = attendanceRecords.count { it.status == AttendanceStatus.LATE }
+    val summaryTotals = remember(attendanceRecords) { AttendanceRepository.summarizeRecords(attendanceRecords) }
+    val fmtDay: (Double) -> String = { d -> if (d % 1.0 == 0.0) "${d.toInt()}" else String.format(java.util.Locale.US, "%.1f", d) }
+    val totalDays = summaryTotals.totalDays
+    val presentStr = fmtDay(summaryTotals.presentDays)
+    val absentStr = fmtDay(summaryTotals.absentDays)
+    val leaveStr = fmtDay(summaryTotals.leaveDays)
+    val lateStr = fmtDay(summaryTotals.lateDays)
 
-    val rateStr = if (totalRecords > 0) {
-        val pct = ((presentCount.toDouble() + (lateCount.toDouble() * 0.5)) / totalRecords.toDouble()) * 100.0
-        String.format(java.util.Locale.US, "%.1f%%", pct)
-    } else {
-        "N/A"
-    }
+    val rateStr = summaryTotals.attendancePercentage?.let {
+        String.format(java.util.Locale.US, "%.1f%%", it)
+    } ?: "N/A"
 
     Column(
         modifier = Modifier
@@ -2396,7 +2395,7 @@ fun AttendanceDataTab(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         DetailSectionCard(title = "Attendance Summary ($academicYear)") {
-            if (totalRecords == 0) {
+            if (totalDays <= 0.0) {
                 // Clear and accurate empty state when no attendance records exist yet
                 Column(
                     modifier = Modifier
@@ -2431,22 +2430,23 @@ fun AttendanceDataTab(
                     horizontalArrangement = Arrangement.SpaceAround,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AttendanceStatBadge("Present", "$presentCount days", Color(0xFF2E7D32))
-                    AttendanceStatBadge("Absent", "$absentCount days", Color(0xFFC62828))
-                    AttendanceStatBadge("Leave", "$leaveCount days", Color(0xFFEF6C00))
-                    AttendanceStatBadge("Late", "$lateCount days", Color(0xFFF57C00))
+                    AttendanceStatBadge("Present", "$presentStr days", Color(0xFF2E7D32))
+                    AttendanceStatBadge("Absent", "$absentStr days", Color(0xFFC62828))
+                    AttendanceStatBadge("Leave", "$leaveStr days", Color(0xFFEF6C00))
+                    AttendanceStatBadge("Late", "$lateStr days", Color(0xFFF57C00))
                     AttendanceStatBadge("Rate", rateStr, MaterialTheme.colorScheme.primary)
                 }
             }
         }
 
-        if (totalRecords > 0) {
-            DetailSectionCard(title = "Recent Sessions (${attendanceRecords.size} Total)") {
+        if (totalDays > 0.0) {
+            DetailSectionCard(title = "Recent Records (${fmtDay(totalDays)} Days Total)") {
                 val recentRecords = remember(attendanceRecords) {
                     attendanceRecords.sortedByDescending { it.date + "_" + it.session.name }.take(8)
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     recentRecords.forEach { record ->
+                        val decodedMonthly = remember(record) { com.example.data.local.entity.MonthlyAttendanceCodec.decode(record) }
                         val (badgeColor, badgeBg) = when (record.status) {
                             AttendanceStatus.PRESENT -> Color(0xFF2E7D32) to Color(0xFFE8F5E9)
                             AttendanceStatus.ABSENT -> Color(0xFFC62828) to Color(0xFFFFEBEE)
@@ -2471,7 +2471,7 @@ fun AttendanceDataTab(
                                     modifier = Modifier.size(13.dp)
                                 )
                                 Text(
-                                    text = record.date,
+                                    text = if (decodedMonthly != null) record.date.take(7) else record.date,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Medium
                                 )
@@ -2486,7 +2486,11 @@ fun AttendanceDataTab(
                                 shape = RoundedCornerShape(4.dp)
                             ) {
                                 Text(
-                                    text = record.status.name,
+                                    text = if (decodedMonthly != null) {
+                                        "Present ${fmtDay(decodedMonthly.presentDays)}/${fmtDay(decodedMonthly.schoolDays)}"
+                                    } else {
+                                        record.status.name
+                                    },
                                     color = badgeColor,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
@@ -2637,15 +2641,14 @@ fun QuickReviewTab(
     holisticResults: List<HolisticResultEntity> = emptyList(),
     reportHistory: List<ReportGenerationHistoryEntity> = emptyList()
 ) {
-    // 1. Attendance Auto Review Calculations
-    val totalAttendance = attendanceRecords.size
-    val presentCount = attendanceRecords.count { it.status == AttendanceStatus.PRESENT }
-    val lateCount = attendanceRecords.count { it.status == AttendanceStatus.LATE }
-    val absentCount = attendanceRecords.count { it.status == AttendanceStatus.ABSENT }
-    val leaveCount = attendanceRecords.count { it.status == AttendanceStatus.LEAVE }
-    val attendancePct = if (totalAttendance > 0) {
-        ((presentCount + lateCount).toDouble() / totalAttendance) * 100.0
-    } else null
+    // 1. Attendance Auto Review Calculations (decodes 1-row MONTHLY summaries + daily records cleanly)
+    val attendanceSummary = remember(attendanceRecords) { AttendanceRepository.summarizeRecords(attendanceRecords) }
+    val fmtAttDays: (Double) -> String = { d -> if (d % 1.0 == 0.0) "${d.toInt()}" else String.format(java.util.Locale.US, "%.1f", d) }
+    val totalAttendance = attendanceSummary.totalDays
+    val presentCountStr = fmtAttDays(attendanceSummary.presentDays)
+    val absentCountStr = fmtAttDays(attendanceSummary.absentDays)
+    val leaveCountStr = fmtAttDays(attendanceSummary.leaveDays)
+    val attendancePct = attendanceSummary.attendancePercentage
 
     // 2. Academic Auto Review Calculations (Based on latest assessment marks)
     val markAssessmentIds = remember(studentMarks) { studentMarks.filter { it.obtainedMarks != null }.map { it.assessmentId }.toSet() }
@@ -3019,7 +3022,7 @@ fun QuickReviewTab(
 
         // --- 3. Attendance Auto Review Card ---
         DetailSectionCard(title = "ကျောင်းတက်ရောက်မှု သုံးသပ်ချက် (Attendance Auto Review)") {
-            if (totalAttendance == 0) {
+            if (totalAttendance <= 0.0) {
                 Text(
                     text = "ကျောင်းခေါ်ချိန် မှတ်တမ်း မရှိသေးပါ။ Attendance မော်ဂျူးတွင် ကျောင်းခေါ်ချိန် စာရင်းသွင်းပြီးပါက အလိုအလျောက် သုံးသပ်ချက် ပေါ်လာမည်ဖြစ်ပါသည်။",
                     fontSize = 11.sp,
@@ -3030,13 +3033,13 @@ fun QuickReviewTab(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    DetailRow("စာရင်းသွင်းထားသော ရက်ပေါင်း", "$totalAttendance ရက်")
+                    DetailRow("စာရင်းသွင်းထားသော ရက်ပေါင်း", "${fmtAttDays(totalAttendance)} ရက်")
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    DetailRow("လာရောက်: $presentCount ရက်", "ခွင့်: $leaveCount ရက် • ပျက်: $absentCount ရက်")
+                    DetailRow("လာရောက်: $presentCountStr ရက်", "ခွင့်: $leaveCountStr ရက် • ပျက်: $absentCountStr ရက်")
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), modifier = Modifier.padding(vertical = 2.dp))
                 val attMessage = when {

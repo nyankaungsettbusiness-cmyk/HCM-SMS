@@ -143,40 +143,9 @@ class AttendanceRepository(
         records: List<AttendanceRecordEntity>
     ): StudentAttendanceSummary {
         val studentRecords = records.filter { it.studentId == student.id && !it.isDeleted }
-        var total = 0.0
-        var present = 0.0
-        var absent = 0.0
-        var late = 0.0
-        var leave = 0.0
+        val totals = summarizeRecords(studentRecords)
 
-        studentRecords.groupBy { "${it.academicYear.trim().uppercase()}_${it.date.take(7)}" }
-            .values
-            .forEach { monthRecs ->
-                val monthlyRec = monthRecs
-                    .filter { com.example.data.local.entity.MonthlyAttendanceCodec.isMonthlySummary(it) }
-                    .maxByOrNull { it.updatedAt }
-                val decoded = monthlyRec?.let { com.example.data.local.entity.MonthlyAttendanceCodec.decode(it) }
-                if (decoded != null) {
-                    total += decoded.schoolDays
-                    present += decoded.presentDays
-                    absent += decoded.absentDays
-                    leave += decoded.leaveDays
-                } else {
-                    val hasDual = monthRecs.groupBy { it.date }.any { it.value.size > 1 }
-                    val div = if (hasDual) 2.0 else 1.0
-                    total += monthRecs.size / div
-                    present += monthRecs.count { it.status == AttendanceStatus.PRESENT } / div
-                    absent += monthRecs.count { it.status == AttendanceStatus.ABSENT } / div
-                    late += monthRecs.count { it.status == AttendanceStatus.LATE } / div
-                    leave += monthRecs.count { it.status == AttendanceStatus.LEAVE } / div
-                }
-            }
-
-        val pct = if (total > 0.0) {
-            ((present + (late * 0.5)) / total) * 100.0
-        } else {
-            100.0
-        }
+        val pct = totals.attendancePercentage ?: 100.0
 
         return StudentAttendanceSummary(
             studentId = student.id,
@@ -184,11 +153,11 @@ class AttendanceRepository(
             studentName = student.name,
             grade = student.gradeName,
             className = student.className,
-            totalDays = total.roundToInt(),
-            presentDays = present.roundToInt(),
-            absentDays = absent.roundToInt(),
-            lateDays = late.roundToInt(),
-            leaveDays = leave.roundToInt(),
+            totalDays = totals.totalDays.roundToInt(),
+            presentDays = totals.presentDays.roundToInt(),
+            absentDays = totals.absentDays.roundToInt(),
+            lateDays = totals.lateDays.roundToInt(),
+            leaveDays = totals.leaveDays.roundToInt(),
             attendancePercentage = pct
         )
     }
@@ -300,8 +269,59 @@ class AttendanceRepository(
         }
     }
 
+    data class AttendanceSummaryTotals(
+        val totalDays: Double,
+        val presentDays: Double,
+        val absentDays: Double,
+        val leaveDays: Double,
+        val lateDays: Double,
+        val attendancePercentage: Double?
+    )
+
     companion object {
         private val compactionLock = kotlinx.coroutines.sync.Mutex()
+
+        fun summarizeRecords(records: List<AttendanceRecordEntity>): AttendanceSummaryTotals {
+            val active = records.filter { !it.isDeleted }
+            var total = 0.0
+            var present = 0.0
+            var absent = 0.0
+            var late = 0.0
+            var leave = 0.0
+
+            active.groupBy { "${it.academicYear.trim().uppercase()}_${it.date.take(7)}" }
+                .values
+                .forEach { monthRecs ->
+                    val monthlyRec = monthRecs
+                        .filter { com.example.data.local.entity.MonthlyAttendanceCodec.isMonthlySummary(it) }
+                        .maxByOrNull { it.updatedAt }
+                    val decoded = monthlyRec?.let { com.example.data.local.entity.MonthlyAttendanceCodec.decode(it) }
+                    if (decoded != null) {
+                        total += decoded.schoolDays
+                        present += decoded.presentDays
+                        absent += decoded.absentDays
+                        leave += decoded.leaveDays
+                    } else {
+                        val hasDual = monthRecs.groupBy { it.date }.any { it.value.size > 1 }
+                        val div = if (hasDual) 2.0 else 1.0
+                        total += monthRecs.size / div
+                        present += monthRecs.count { it.status == AttendanceStatus.PRESENT } / div
+                        absent += monthRecs.count { it.status == AttendanceStatus.ABSENT } / div
+                        late += monthRecs.count { it.status == AttendanceStatus.LATE } / div
+                        leave += monthRecs.count { it.status == AttendanceStatus.LEAVE } / div
+                    }
+                }
+
+            val pct = if (total > 0.0) ((present + (late * 0.5)) / total) * 100.0 else null
+            return AttendanceSummaryTotals(
+                totalDays = total,
+                presentDays = present,
+                absentDays = absent,
+                leaveDays = leave,
+                lateDays = late,
+                attendancePercentage = pct
+            )
+        }
 
         /**
          * One-time safe compaction: collapses legacy multi-row monthly attendance (>=10 daily/session rows per student-month)

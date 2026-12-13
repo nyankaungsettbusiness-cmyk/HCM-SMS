@@ -31,6 +31,9 @@ interface HolisticDao {
     @Query("SELECT * FROM holistic_categories WHERE educationLevel = :educationLevel AND isDeleted = 0")
     suspend fun getHolisticCategoriesForLevelList(educationLevel: String): List<HolisticCategoryEntity>
 
+    @Query("SELECT * FROM holistic_categories WHERE isDeleted = 0 ORDER BY orderIndex ASC, id ASC")
+    suspend fun getAllHolisticCategoriesSync(): List<HolisticCategoryEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertHolisticCategory(category: HolisticCategoryEntity): Long
 
@@ -86,6 +89,9 @@ interface HolisticDao {
 
     @Query("SELECT * FROM sgi_categories WHERE isDirty = 1")
     suspend fun getSgiCategoriesForSync(): List<SgiCategoryEntity>
+
+    @Query("SELECT * FROM sgi_categories ORDER BY orderIndex ASC, id ASC")
+    suspend fun getAllSgiCategoriesSync(): List<SgiCategoryEntity>
 
     @Query("SELECT * FROM sgi_categories WHERE uuid = :uuid LIMIT 1")
     suspend fun getSgiCategoryByUuid(uuid: String): SgiCategoryEntity?

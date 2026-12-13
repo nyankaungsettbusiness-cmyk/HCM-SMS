@@ -83,6 +83,7 @@ object ReportGeneratorEngine {
             studentId = student.id,
             gradeName = student.gradeName,
             selectedMonth = selectedMonth,
+            academicYear = academicYear,
             holisticCategories = holisticCategories,
             holisticResults = holisticResults,
             sgiResults = sgiResults
@@ -150,6 +151,16 @@ object ReportGeneratorEngine {
             )
         } else null
 
+        val allTestRankSummary = DynamicExaminationEngine.calculateAllTestRankSummary(
+            studentId = student.id,
+            gradeName = student.gradeName,
+            allAssessments = allAssessments,
+            studentMarks = studentMarks,
+            academicYear = academicYear,
+            allStudents = allStudents,
+            studentClass = student.className
+        )
+
         // 8. Return Clean Generated Data Package
         return GeneratedReportCardData(
             student = student,
@@ -164,6 +175,7 @@ object ReportGeneratorEngine {
             teacherComments = comments,
             kgSgiSummary = kgSgiSummary,
             primaryReportSummary = primaryReportSummary,
+            allTestRankSummary = allTestRankSummary,
             generatedAt = 0L
         )
     }
@@ -300,11 +312,28 @@ object ReportGeneratorEngine {
         studentId: Long,
         gradeName: String,
         selectedMonth: String,
+        academicYear: String,
         holisticCategories: List<HolisticCategoryEntity>,
         holisticResults: List<HolisticResultEntity>,
         sgiResults: List<SgiResultEntity>
     ): ReportHcmSummary {
-        val studentResults = holisticResults.filter { it.studentId == studentId }
+        val yearResults = holisticResults.filter {
+            !it.isDeleted &&
+                it.studentId == studentId &&
+                (academicYear.isBlank() || it.academicYear.isBlank() || it.academicYear.equals(academicYear, ignoreCase = true))
+        }
+        val periodTerm = selectedMonth.trim().lowercase()
+        val isSpecificPeriod = periodTerm.isNotBlank() && periodTerm != "all months" && periodTerm != "all periods"
+        val periodFiltered = if (isSpecificPeriod) {
+            val matchedPeriod = yearResults.filter { res ->
+                val p = res.assessmentPeriod.trim().lowercase()
+                p == periodTerm || p.contains(periodTerm) || periodTerm.contains(p) && p.isNotBlank()
+            }
+            if (matchedPeriod.isNotEmpty()) matchedPeriod else yearResults
+        } else {
+            yearResults
+        }
+        val studentResults = periodFiltered.sortedByDescending { it.updatedAt }
 
         val normGrade = gradeName.trim().uppercase()
         val studentLevel = when {
@@ -315,7 +344,7 @@ object ReportGeneratorEngine {
             else -> "PRIMARY"
         }
 
-        val levelCategories = holisticCategories.filter { it.educationLevel.equals(studentLevel, ignoreCase = true) }
+        val levelCategories = holisticCategories.filter { !it.isDeleted && it.isEnabled && it.educationLevel.equals(studentLevel, ignoreCase = true) }
 
         val pillarsDef = listOf(
             Triple("HONESTY", "ရိုးသားဖြောင့်မတ်မှု", "HONESTY"),
@@ -338,7 +367,13 @@ object ReportGeneratorEngine {
 
             if (categoriesInPillar.isNotEmpty()) {
                 categoriesInPillar.forEach { cat ->
+                    val catNameNorm = cat.categoryName.trim()
                     val result = studentResults.find { it.categoryId == cat.id }
+                        ?: studentResults.find {
+                            it.categoryName.isNotBlank() &&
+                                it.categoryName.trim().equals(catNameNorm, ignoreCase = true) &&
+                                (it.pillar.isBlank() || it.pillar.equals(pillarKey, ignoreCase = true))
+                        }
                     val stars = result?.ratingStars ?: 0 // Default 0-star (unrated) if not entered
                     items.add(
                         ReportHcmPillarItem(

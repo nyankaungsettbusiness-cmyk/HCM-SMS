@@ -3076,7 +3076,42 @@ class SyncRepository(
         val dao = holisticDao ?: return Pair(0, 0)
         var pushed = 0; var pulled = 0
 
-        val (_, remoteStudentByUuid, remoteStudentByCode) = prefetchStudentIdLookupMaps(client)
+        val (remoteStudentById, remoteStudentByUuid, remoteStudentByCode) = prefetchStudentIdLookupMaps(client)
+        val localCategories = dao.getAllHolisticCategoriesSync()
+        val localCatById = localCategories.associateBy { it.id }
+        val localCatByUuid = localCategories.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
+        val localCatByLevelName = localCategories.associateBy { "${it.educationLevel.trim().uppercase()}_${it.categoryName.trim().lowercase()}" }
+        val localCatByName = localCategories.associateBy { it.categoryName.trim().lowercase() }
+
+        val remoteCategories = fetchAllRemotePaged<HolisticCategorySupabaseDto>(client, "holistic_categories", 500L)
+        val remoteCatByUuid = remoteCategories.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
+        val remoteCatByLevelName = remoteCategories.associateBy { dto ->
+            val lvl = when {
+                dto.description.contains("KINDERGARTEN", ignoreCase = true) -> "KINDERGARTEN"
+                dto.description.contains("SECONDARY", ignoreCase = true) -> "SECONDARY"
+                dto.description.contains("HIGH", ignoreCase = true) -> "HIGH_SCHOOL"
+                else -> "PRIMARY"
+            }
+            "${lvl}_${dto.categoryName.ifBlank { dto.name }.trim().lowercase()}"
+        }
+        val remoteCatByName = remoteCategories.associateBy { it.categoryName.ifBlank { it.name }.trim().lowercase() }
+        val remoteCatById = remoteCategories.filter { it.id != null }.associateBy { it.id!! }
+
+        fun resolveRemoteCatId(item: HolisticResultEntity): Long {
+            val localCat = localCatById[item.categoryId]
+            if (localCat != null) {
+                val matchedRemote = (if (localCat.uuid.isNotBlank()) remoteCatByUuid[localCat.uuid] else null)
+                    ?: remoteCatByLevelName["${localCat.educationLevel.trim().uppercase()}_${localCat.categoryName.trim().lowercase()}"]
+                    ?: remoteCatByName[localCat.categoryName.trim().lowercase()]
+                if (matchedRemote?.id != null) return matchedRemote.id
+            }
+            if (item.categoryName.isNotBlank()) {
+                val matchedRemote = remoteCatByName[item.categoryName.trim().lowercase()]
+                if (matchedRemote?.id != null) return matchedRemote.id
+            }
+            return item.categoryId
+        }
+
         val failedStudentIdsThisRun = mutableSetOf<Long>()
         var lastSeenId = 0L
 
@@ -3108,11 +3143,12 @@ class SyncRepository(
                     continue
                 }
                 val updated = if (hadBlankUuid) item.copy(uuid = assignedUuid) else item
+                val targetCategoryId = resolveRemoteCatId(updated)
                 pushBatch.add(
                     HolisticResultPushDto.fromEntity(
                         entity = updated,
                         targetStudentId = targetStudentId,
-                        targetCategoryId = item.categoryId
+                        targetCategoryId = targetCategoryId
                     )
                 )
                 syncedPairs.add(Pair(updated.id, assignedUuid))
@@ -3167,21 +3203,60 @@ class SyncRepository(
 
         try {
             val allRemoteHolistic = fetchAllRemotePaged<HolisticResultSupabaseDto>(client, "holistic_results", 1000L)
+            val allLocalStudents = studentDao.getAllStudentsList()
+            val studentById = allLocalStudents.associateBy { it.id }
+            val studentByUuid = allLocalStudents.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
+            val studentByCode = allLocalStudents.filter { it.studentCode.isNotBlank() }.associateBy { it.studentCode.trim().uppercase() }
             val toUpsert = mutableListOf<HolisticResultEntity>()
             for (remoteDto in allRemoteHolistic) {
+                val remoteStu = remoteStudentById[remoteDto.studentId]
+                val localStudent = (remoteToLocalStudentIdCache[remoteDto.studentId]?.let { studentById[it] })
+                    ?: (remoteStu?.let { rStu ->
+                        (if (rStu.uuid.isNotBlank()) studentByUuid[rStu.uuid] else null)
+                            ?: (if (rStu.studentId.isNotBlank()) studentByCode[rStu.studentId.trim().uppercase()] else null)
+                    })
+                    ?: (if (remoteStudentById.isEmpty()) studentById[remoteDto.studentId] else null)
+                if (localStudent == null) continue
+
+                val remoteCat = remoteCatById[remoteDto.categoryId]
+                val localCat = remoteCat?.let { rCat ->
+                    val rName = rCat.categoryName.ifBlank { rCat.name }.trim().lowercase()
+                    val rLvl = when {
+                        rCat.description.contains("KINDERGARTEN", ignoreCase = true) -> "KINDERGARTEN"
+                        rCat.description.contains("SECONDARY", ignoreCase = true) -> "SECONDARY"
+                        rCat.description.contains("HIGH", ignoreCase = true) -> "HIGH_SCHOOL"
+                        else -> "PRIMARY"
+                    }
+                    (if (rCat.uuid.isNotBlank()) localCatByUuid[rCat.uuid] else null)
+                        ?: localCatByLevelName["${rLvl}_$rName"]
+                        ?: localCatByName[rName]
+                } ?: localCatById[remoteDto.categoryId]
+                val resolvedCategoryId = localCat?.id ?: remoteDto.categoryId
+                val resolvedCategoryName = localCat?.categoryName ?: remoteCat?.let { it.categoryName.ifBlank { it.name } } ?: ""
+
                 val existingLocal = if (remoteDto.uuid.isNotBlank()) dao.getHolisticResultByUuid(remoteDto.uuid) else null
                 if (existingLocal != null) {
                     val remoteEntity = remoteDto.toEntity(
                         existingLocalId = existingLocal.id,
-                        categoryName = existingLocal.categoryName,
-                        grade = existingLocal.grade,
-                        className = existingLocal.className
+                        resolvedStudentId = localStudent.id,
+                        resolvedCategoryId = resolvedCategoryId,
+                        categoryName = resolvedCategoryName.ifBlank { existingLocal.categoryName },
+                        grade = localStudent.gradeName.ifBlank { existingLocal.grade },
+                        className = localStudent.className.ifBlank { existingLocal.className }
                     )
-                    if (!existingLocal.isDirty && (remoteEntity.updatedAt > existingLocal.updatedAt || existingLocal.uuid != remoteEntity.uuid)) {
+                    if (!existingLocal.isDirty && (remoteEntity.updatedAt > existingLocal.updatedAt || existingLocal.uuid != remoteEntity.uuid || existingLocal.categoryId != resolvedCategoryId)) {
                         toUpsert.add(remoteEntity)
                     }
                 } else {
-                    toUpsert.add(remoteDto.toEntity())
+                    toUpsert.add(
+                        remoteDto.toEntity(
+                            resolvedStudentId = localStudent.id,
+                            resolvedCategoryId = resolvedCategoryId,
+                            categoryName = resolvedCategoryName,
+                            grade = localStudent.gradeName,
+                            className = localStudent.className
+                        )
+                    )
                 }
             }
             if (toUpsert.isNotEmpty()) {
@@ -3252,7 +3327,16 @@ class SyncRepository(
         val dao = holisticDao ?: return Pair(0, 0)
         var pushed = 0; var pulled = 0
 
-        val (_, remoteStudentByUuid, remoteStudentByCode) = prefetchStudentIdLookupMaps(client)
+        val (remoteStudentById, remoteStudentByUuid, remoteStudentByCode) = prefetchStudentIdLookupMaps(client)
+        val localSgiCats = dao.getAllSgiCategoriesSync()
+        val localSgiById = localSgiCats.associateBy { it.id }
+        val localSgiByUuid = localSgiCats.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
+        val localSgiByName = localSgiCats.associateBy { it.indicatorName.trim().lowercase() }
+        val remoteSgiCats = fetchAllRemotePaged<SgiCategorySupabaseDto>(client, "sgi_categories", 200L)
+        val remoteSgiByUuid = remoteSgiCats.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
+        val remoteSgiByName = remoteSgiCats.associateBy { it.categoryName.ifBlank { it.name }.trim().lowercase() }
+        val remoteSgiById = remoteSgiCats.filter { it.id != null }.associateBy { it.id!! }
+
         val failedStudentIdsThisRun = mutableSetOf<Long>()
         var lastSeenId = 0L
 
@@ -3283,12 +3367,17 @@ class SyncRepository(
                     failedStudentIdsThisRun.add(localStudent.id)
                     continue
                 }
+                val localSgi = localSgiById[item.sgiCategoryId]
+                val targetSgiCatId = localSgi?.let { lc ->
+                    ((if (lc.uuid.isNotBlank()) remoteSgiByUuid[lc.uuid] else null)
+                        ?: remoteSgiByName[lc.indicatorName.trim().lowercase()])?.id
+                } ?: remoteSgiByName[item.indicatorName.trim().lowercase()]?.id ?: item.sgiCategoryId
                 val updated = if (hadBlankUuid) item.copy(uuid = assignedUuid) else item
                 pushBatch.add(
                     SgiResultPushDto.fromEntity(
                         entity = updated,
                         targetStudentId = targetStudentId,
-                        targetCategoryId = item.sgiCategoryId
+                        targetCategoryId = targetSgiCatId
                     )
                 )
                 syncedPairs.add(Pair(updated.id, assignedUuid))
@@ -3343,21 +3432,52 @@ class SyncRepository(
 
         try {
             val remotes = fetchAllRemotePaged<SgiResultSupabaseDto>(client, "sgi_results", 1000L)
+            val allLocalStudents = studentDao.getAllStudentsList()
+            val studentById = allLocalStudents.associateBy { it.id }
+            val studentByUuid = allLocalStudents.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
+            val studentByCode = allLocalStudents.filter { it.studentCode.isNotBlank() }.associateBy { it.studentCode.trim().uppercase() }
             val toUpsert = mutableListOf<SgiResultEntity>()
             for (remoteDto in remotes) {
+                val remoteStu = remoteStudentById[remoteDto.studentId]
+                val localStudent = (remoteToLocalStudentIdCache[remoteDto.studentId]?.let { studentById[it] })
+                    ?: (remoteStu?.let { rStu ->
+                        (if (rStu.uuid.isNotBlank()) studentByUuid[rStu.uuid] else null)
+                            ?: (if (rStu.studentId.isNotBlank()) studentByCode[rStu.studentId.trim().uppercase()] else null)
+                    })
+                    ?: (if (remoteStudentById.isEmpty()) studentById[remoteDto.studentId] else null)
+                if (localStudent == null) continue
+
+                val remoteSgi = remoteSgiById[remoteDto.categoryId]
+                val localSgi = remoteSgi?.let { rCat ->
+                    val rName = rCat.categoryName.ifBlank { rCat.name }.trim().lowercase()
+                    (if (rCat.uuid.isNotBlank()) localSgiByUuid[rCat.uuid] else null) ?: localSgiByName[rName]
+                } ?: localSgiById[remoteDto.categoryId]
+                val resolvedSgiId = localSgi?.id ?: remoteDto.categoryId
+                val resolvedSgiName = localSgi?.indicatorName ?: remoteSgi?.let { it.categoryName.ifBlank { it.name } } ?: ""
+
                 val existingLocal = if (remoteDto.uuid.isNotBlank()) dao.getSgiResultByUuid(remoteDto.uuid) else null
                 if (existingLocal != null) {
                     val remoteEntity = remoteDto.toEntity(
                         existingLocalId = existingLocal.id,
-                        indicatorName = existingLocal.indicatorName,
-                        grade = existingLocal.grade,
-                        className = existingLocal.className
+                        resolvedStudentId = localStudent.id,
+                        resolvedCategoryId = resolvedSgiId,
+                        indicatorName = resolvedSgiName.ifBlank { existingLocal.indicatorName },
+                        grade = localStudent.gradeName.ifBlank { existingLocal.grade },
+                        className = localStudent.className.ifBlank { existingLocal.className }
                     )
-                    if (!existingLocal.isDirty && (remoteEntity.updatedAt > existingLocal.updatedAt || existingLocal.uuid != remoteEntity.uuid)) {
+                    if (!existingLocal.isDirty && (remoteEntity.updatedAt > existingLocal.updatedAt || existingLocal.uuid != remoteEntity.uuid || existingLocal.sgiCategoryId != resolvedSgiId)) {
                         toUpsert.add(remoteEntity)
                     }
                 } else {
-                    toUpsert.add(remoteDto.toEntity())
+                    toUpsert.add(
+                        remoteDto.toEntity(
+                            resolvedStudentId = localStudent.id,
+                            resolvedCategoryId = resolvedSgiId,
+                            indicatorName = resolvedSgiName,
+                            grade = localStudent.gradeName,
+                            className = localStudent.className
+                        )
+                    )
                 }
             }
             if (toUpsert.isNotEmpty()) {
@@ -3374,7 +3494,7 @@ class SyncRepository(
         val dao = holisticDao ?: return Pair(0, 0)
         var pushed = 0; var pulled = 0
 
-        val (_, remoteStudentByUuid, remoteStudentByCode) = prefetchStudentIdLookupMaps(client)
+        val (remoteStudentById, remoteStudentByUuid, remoteStudentByCode) = prefetchStudentIdLookupMaps(client)
         val failedStudentIdsThisRun = mutableSetOf<Long>()
         var lastSeenId = 0L
 
@@ -3464,20 +3584,40 @@ class SyncRepository(
 
         try {
             val remotes = fetchAllRemotePaged<TeacherCommentSupabaseDto>(client, "teacher_comments", 1000L)
+            val allLocalStudents = studentDao.getAllStudentsList()
+            val studentById = allLocalStudents.associateBy { it.id }
+            val studentByUuid = allLocalStudents.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
+            val studentByCode = allLocalStudents.filter { it.studentCode.isNotBlank() }.associateBy { it.studentCode.trim().uppercase() }
             val toUpsert = mutableListOf<TeacherCommentEntity>()
             for (remoteDto in remotes) {
+                val remoteStu = remoteStudentById[remoteDto.studentId]
+                val localStudent = (remoteToLocalStudentIdCache[remoteDto.studentId]?.let { studentById[it] })
+                    ?: (remoteStu?.let { rStu ->
+                        (if (rStu.uuid.isNotBlank()) studentByUuid[rStu.uuid] else null)
+                            ?: (if (rStu.studentId.isNotBlank()) studentByCode[rStu.studentId.trim().uppercase()] else null)
+                    })
+                    ?: (if (remoteStudentById.isEmpty()) studentById[remoteDto.studentId] else null)
+                if (localStudent == null) continue
+
                 val existingLocal = if (remoteDto.uuid.isNotBlank()) dao.getTeacherCommentByUuid(remoteDto.uuid) else null
                 if (existingLocal != null) {
                     val remoteEntity = remoteDto.toEntity(
                         existingLocalId = existingLocal.id,
-                        grade = existingLocal.grade,
-                        className = existingLocal.className
+                        resolvedStudentId = localStudent.id,
+                        grade = localStudent.gradeName.ifBlank { existingLocal.grade },
+                        className = localStudent.className.ifBlank { existingLocal.className }
                     )
                     if (!existingLocal.isDirty && (remoteEntity.updatedAt > existingLocal.updatedAt || existingLocal.uuid != remoteEntity.uuid)) {
                         toUpsert.add(remoteEntity)
                     }
                 } else {
-                    toUpsert.add(remoteDto.toEntity())
+                    toUpsert.add(
+                        remoteDto.toEntity(
+                            resolvedStudentId = localStudent.id,
+                            grade = localStudent.gradeName,
+                            className = localStudent.className
+                        )
+                    )
                 }
             }
             if (toUpsert.isNotEmpty()) {

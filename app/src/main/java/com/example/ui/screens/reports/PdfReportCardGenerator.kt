@@ -1131,6 +1131,38 @@ object PdfReportCardGenerator {
             }
         }
 
+        val allTestRankStr = data.allTestRankSummary
+        if (!allTestRankStr.isNullOrBlank() && data.dynamicExamTables.isNotEmpty()) {
+            val barH = 22f
+            ctx.ensureSpace(barH + 6f)
+            val barTop = ctx.curY
+            val canvas = ctx.canvas
+            if (canvas != null) {
+                val bgPaint = Paint().apply {
+                    color = android.graphics.Color.parseColor("#F3F4F6")
+                    style = Paint.Style.FILL
+                }
+                canvas.drawRect(MARGIN_LEFT, barTop, MARGIN_RIGHT, barTop + barH, bgPaint)
+                canvas.drawRect(MARGIN_LEFT, barTop, MARGIN_RIGHT, barTop + barH, borderPaint)
+                val labelPaint = TextPaint().apply {
+                    color = COLOR_PRIMARY
+                    textSize = 9.5f
+                    isFakeBoldText = true
+                    isAntiAlias = true
+                }
+                val valuePaint = TextPaint().apply {
+                    color = COLOR_TEXT_DARK
+                    textSize = 9.5f
+                    isFakeBoldText = true
+                    textAlign = Paint.Align.RIGHT
+                    isAntiAlias = true
+                }
+                canvas.drawText("All Test Ranking", MARGIN_LEFT + 10f, barTop + 14.5f, labelPaint)
+                canvas.drawText(allTestRankStr, MARGIN_RIGHT - 10f, barTop + 14.5f, valuePaint)
+            }
+            curY = barTop + barH + 8f
+        }
+
         ctx.curY = curY
     }
 
@@ -1163,7 +1195,7 @@ object PdfReportCardGenerator {
 
         data.hcmSummary.pillars.forEach { pillarSummary ->
             val pHeaderHeight = 18f
-            val pItems = pillarSummary.items.take(5)
+            val pItems = pillarSummary.items
 
             // Dynamically calculate row heights with StaticLayout wrapping for Myanmar text
             val rowMeasurements = pItems.map { item ->
@@ -1516,13 +1548,14 @@ object PdfReportCardGenerator {
                         if (validScores.isNotEmpty()) {
                             val totalVal = validScores.sum()
                             val distCount = validScores.count { it >= 80.0 }
-                            val rankStr = if (table.classRank != null && table.totalStudentsInClass != null) {
+                            val fallbackRank = if (table.classRank != null && table.totalStudentsInClass != null) {
                                 "${table.classRank}/${table.totalStudentsInClass}"
                             } else if (table.classRank != null) {
                                 "${table.classRank}"
                             } else {
                                 "-"
                             }
+                            val rankStr = table.examRanks[examName] ?: fallbackRank
 
                             fun fmt(d: Double?) = if (d == null) "-" else if (d % 1.0 == 0.0) "${d.toInt()}" else "$d"
 
@@ -1563,13 +1596,14 @@ object PdfReportCardGenerator {
                     val totalVal = validScores.sum()
                     val distCount = validScores.count { it >= 80.0 }
 
-                    val rankStr = if (table.classRank != null && table.totalStudentsInClass != null) {
+                    val fallbackRank = if (table.classRank != null && table.totalStudentsInClass != null) {
                         "${table.classRank}/${table.totalStudentsInClass}"
                     } else if (table.classRank != null) {
                         "${table.classRank}"
                     } else {
                         "-"
                     }
+                    val rankStr = table.examRanks[examName] ?: fallbackRank
 
                     fun fmt(d: Double?) = if (d == null) "-" else if (d % 1.0 == 0.0) "${d.toInt()}" else "$d"
 
@@ -1947,7 +1981,8 @@ object PdfReportCardGenerator {
                     // ONLY display column if student actually has marks for this exam
                     if (validScores.isNotEmpty()) {
                         val totalVal = validScores.sum()
-                        val rStr = if (t.classRank != null && t.totalStudentsInClass != null) "${t.classRank}/${t.totalStudentsInClass}" else if (t.classRank != null) "${t.classRank}" else "-"
+                        val fallbackRank = if (t.classRank != null && t.totalStudentsInClass != null) "${t.classRank}/${t.totalStudentsInClass}" else if (t.classRank != null) "${t.classRank}" else "-"
+                        val rStr = t.examRanks[examName] ?: fallbackRank
                         val dist = validScores.count { it >= 80.0 }
                         val displayTitle = examName.replace("Secondary ", "").replace("High School ", "").replace("G12 ", "").replace("G10 ", "")
                         completedCols.add(
@@ -2047,7 +2082,8 @@ object PdfReportCardGenerator {
                     val validScores = scores.values.filterNotNull()
                     if (validScores.isNotEmpty()) {
                         val totalVal = validScores.sum()
-                        val rStr = if (t.classRank != null && t.totalStudentsInClass != null) "${t.classRank}/${t.totalStudentsInClass}" else if (t.classRank != null) "${t.classRank}" else "-"
+                        val fallbackRank = if (t.classRank != null && t.totalStudentsInClass != null) "${t.classRank}/${t.totalStudentsInClass}" else if (t.classRank != null) "${t.classRank}" else "-"
+                        val rStr = t.examRanks[examName] ?: fallbackRank
                         val dist = validScores.count { it >= 80.0 }
                         val displayTitle = examName.replace("Secondary ", "").replace("High School ", "").replace("G12 ", "").replace("G10 ", "")
                         completedCols.add(

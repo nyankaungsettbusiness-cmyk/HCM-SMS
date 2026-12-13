@@ -34,7 +34,8 @@ data class DynamicExamCategoryTable(
     val overallCategoryAverage: Double,
     val overallCategoryGrade: String,
     val classRank: Int? = null,
-    val totalStudentsInClass: Int? = null
+    val totalStudentsInClass: Int? = null,
+    val examRanks: Map<String, String> = emptyMap()
 )
 
 data class ReportAttendanceSummary(
@@ -141,5 +142,6 @@ data class GeneratedReportCardData(
     val teacherComments: ReportTeacherComments,
     val kgSgiSummary: ReportSgiSummary? = null,
     val primaryReportSummary: PrimaryReportSummary? = null,
+    val allTestRankSummary: String? = null,
     val generatedAt: Long = 0L
 )
