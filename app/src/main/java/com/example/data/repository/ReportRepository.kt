@@ -32,7 +32,10 @@ class ReportRepository(
     private val academicYearDao: AcademicYearDao? = null
 ) {
     val allStudents: Flow<List<StudentEntity>> = studentDao.getAllStudents().map { list ->
-        list.distinctBy { if (it.studentCode.isNotBlank()) it.studentCode else "${it.name}_${it.gradeName}_${it.className}_${it.id}" }
+        val deduped = list.distinctBy {
+            if (it.studentCode.isNotBlank()) it.studentCode else "${it.name}_${it.gradeName}_${it.className}_${it.id}"
+        }
+        StudentRepository.applyAutoRollNumbers(deduped)
     }
     val allAcademicHistories: Flow<List<StudentAcademicHistoryEntity>> = academicYearDao?.getAllStudentAcademicHistories()
         ?: kotlinx.coroutines.flow.flowOf(emptyList())
@@ -49,7 +52,6 @@ class ReportRepository(
         selectedMonth: String,
         academicYear: String
     ): Flow<GeneratedReportCardData?> {
-        val studentFlow = allStudents.map { list -> list.find { it.id == studentId } }
         val assessmentsFlow = assessmentDao.getAssessmentsByAcademicYear(academicYear)
         val studentMarksFlow = marksDao.getAllMarks()
         val attendanceFlow = attendanceDao.getAttendanceForStudent(studentId, academicYear)
@@ -59,7 +61,7 @@ class ReportRepository(
         val teacherCommentFlow = holisticDao.getTeacherCommentForStudent(studentId, selectedMonth, academicYear)
 
         return combine(
-            studentFlow,
+            allStudents,
             assessmentsFlow,
             studentMarksFlow,
             attendanceFlow,
@@ -67,9 +69,10 @@ class ReportRepository(
             holisticResultsFlow,
             sgiResultsFlow,
             teacherCommentFlow,
-            allStudents
+            allAcademicHistories
         ) { array ->
-            val student = array[0] as StudentEntity? ?: return@combine null
+            @Suppress("UNCHECKED_CAST")
+            val rawStudentsList = array[0] as List<StudentEntity>
             @Suppress("UNCHECKED_CAST")
             val assessments = array[1] as List<com.example.data.local.entity.AssessmentEntity>
             @Suppress("UNCHECKED_CAST")
@@ -84,7 +87,27 @@ class ReportRepository(
             val sgiResults = array[6] as List<com.example.data.local.entity.SgiResultEntity>
             val comment = array[7] as com.example.data.local.entity.TeacherCommentEntity?
             @Suppress("UNCHECKED_CAST")
-            val studentsList = array[8] as List<StudentEntity>
+            val histories = array[8] as List<StudentAcademicHistoryEntity>
+
+            val historiesByStudent = histories.groupBy { it.studentId }
+            val projectedStudents = rawStudentsList.map { st ->
+                val studentHistories = historiesByStudent[st.id] ?: emptyList()
+                val yearHistory = studentHistories.firstOrNull { it.academicYear.equals(academicYear, ignoreCase = true) }
+                    ?: studentHistories.firstOrNull { it.academicYear.equals("2025-2026", ignoreCase = true) }
+                    ?: studentHistories.maxByOrNull { it.academicYear }
+                if (yearHistory != null) {
+                    st.copy(
+                        gradeName = yearHistory.gradeName.ifBlank { st.gradeName },
+                        className = yearHistory.className.ifBlank { st.className },
+                        rollNumber = if (yearHistory.rollNumber > 0) yearHistory.rollNumber else st.rollNumber,
+                        status = yearHistory.status.ifBlank { st.status }
+                    )
+                } else {
+                    st
+                }
+            }
+            val studentsList = StudentRepository.applyAutoRollNumbers(projectedStudents)
+            val student = studentsList.find { it.id == studentId } ?: return@combine null
 
             ReportGeneratorEngine.generateReportCard(
                 student = student,

@@ -1169,6 +1169,22 @@ class SyncRepository(
             Log.e(TAG, "Failed to pull remote students: ${e.message}")
         }
 
+        try {
+            val allDbStudents = studentDao.getAllStudentsList()
+            val resolvedStudents = com.example.data.repository.StudentRepository.applyAutoRollNumbers(allDbStudents)
+            val originalById = allDbStudents.associateBy { it.id }
+            for (resolved in resolvedStudents) {
+                val orig = originalById[resolved.id] ?: continue
+                if (resolved.rollNumber != orig.rollNumber) {
+                    studentDao.updateStudent(resolved)
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Auto roll-number assignment post-sync skipped: ${e.message}")
+        }
+
         return Pair(pushedCount, pulledCount)
     }
 
@@ -3030,6 +3046,9 @@ class SyncRepository(
         }
 
         try {
+            val existingByNaturalKey = dao.getAllHolisticCategoriesSync()
+                .associateBy { "${it.educationLevel.trim().uppercase()}|${it.pillar.trim().uppercase()}|${it.categoryName.trim().lowercase()}" }
+                .toMutableMap()
             for (remoteDto in remoteList) {
                 if (remoteDto.isDeleted) {
                     val existing = if (remoteDto.uuid.isNotBlank()) dao.getHolisticCategoryByUuid(remoteDto.uuid) else null
@@ -3038,16 +3057,20 @@ class SyncRepository(
                     }
                     continue
                 }
-                val existingLocal = if (remoteDto.uuid.isNotBlank()) dao.getHolisticCategoryByUuid(remoteDto.uuid) else null
+                val parsedEntity = remoteDto.toEntity()
+                val natKey = "${parsedEntity.educationLevel.trim().uppercase()}|${parsedEntity.pillar.trim().uppercase()}|${parsedEntity.categoryName.trim().lowercase()}"
+                val existingLocal = (if (remoteDto.uuid.isNotBlank()) dao.getHolisticCategoryByUuid(remoteDto.uuid) else null)
+                    ?: existingByNaturalKey[natKey]
                 if (existingLocal != null) {
                     val remoteEntity = remoteDto.toEntity(existingLocalId = existingLocal.id)
-                    if (!existingLocal.isDirty || remoteEntity.updatedAt > existingLocal.updatedAt) {
+                    if (!existingLocal.isDirty && remoteEntity.updatedAt > existingLocal.updatedAt) {
                         dao.updateHolisticCategory(remoteEntity)
+                        existingByNaturalKey[natKey] = remoteEntity
                         pulled++
                     }
                 } else {
-                    val newEntity = remoteDto.toEntity()
-                    dao.insertHolisticCategory(newEntity)
+                    dao.insertHolisticCategory(parsedEntity)
+                    existingByNaturalKey[natKey] = parsedEntity
                     pulled++
                 }
             }

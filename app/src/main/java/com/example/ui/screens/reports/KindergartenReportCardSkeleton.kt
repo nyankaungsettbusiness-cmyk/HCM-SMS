@@ -31,9 +31,10 @@ import com.example.data.report.DynamicExamCategoryTable
 import com.example.data.report.engine.DynamicExaminationEngine
 import com.example.data.policy.SchoolPolicy
 
-private val PrimaryPrintHeaderColor = Color(0xFF1B365D) // Royal Navy Executive
-private val AccentGoldColor = Color(0xFFC59B27)           // Warm Academic Gold
-private val SoftTintSurfaceColor = Color(0xFFF4F7FB)      // Executive Header Tint
+private val PrimaryPrintHeaderColor = Color(0xFF1E3A5F) // Executive Deep Navy Text/Rules
+private val AccentGoldColor = Color(0xFFB88917)           // Warm Academic Gold Accent
+private val SoftTintSurfaceColor = Color(0xFFEEF3F8)      // Ink-Friendly Soft Header Tint
+private val SoftGoldTintColor = Color(0xFFFCF7E8)         // Light Warm Highlight Fill
 private val ZebraRowColor = Color(0xFFF8FAFC)             // Subtle Table Striping
 private val CrispBorderColor = Color(0xFFCBD5E1)          // Clean Hairline Border
 private val InkDarkColor = Color(0xFF0F172A)              // High-contrast Charcoal Ink
@@ -55,40 +56,41 @@ fun KindergartenReportCardSkeleton(
     ) {
         // ================= A4 PAGE 1 =================
         A4PaperSheet(pageNumber = 1, totalPages = 2) {
-            // 1. Executive School Letterhead Banner
+            // 1. Centered Institutional Letterhead Banner (Logo on Top, Centered Name & Title)
             val logoBitmap = com.example.ui.util.rememberSchoolLogo()
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, CrispBorderColor, RoundedCornerShape(4.dp))
+                    .border(0.8.dp, CrispBorderColor, RoundedCornerShape(4.dp))
                     .clip(RoundedCornerShape(4.dp))
-                    .background(SoftTintSurfaceColor)
+                    .background(Color.White)
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(3.5.dp)
+                        .height(2.5.dp)
                         .background(PrimaryPrintHeaderColor)
                 )
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(1.5.dp)
+                        .height(1.dp)
                         .background(AccentGoldColor)
                 )
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        .background(Color(0xFFFAFCFF))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
-                            .border(1.2.dp, AccentGoldColor, RoundedCornerShape(6.dp))
-                            .clip(RoundedCornerShape(6.dp))
+                            .size(40.dp)
+                            .border(1.dp, AccentGoldColor, RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(8.dp))
                             .background(Color.White)
                             .padding(3.dp),
                         contentAlignment = Alignment.Center
@@ -105,65 +107,62 @@ fun KindergartenReportCardSkeleton(
                                 imageVector = Icons.Default.School,
                                 contentDescription = "School Emblem",
                                 tint = PrimaryPrintHeaderColor,
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(26.dp)
                             )
                         }
                     }
 
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    Text(
+                        text = "HEIN CHAN MYAE PRIVATE SCHOOL",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = PrimaryPrintHeaderColor,
+                        letterSpacing = 0.6.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "Grow with Character, Learn with Curiosity, Lead with Discipline",
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = AccentGoldColor,
+                        textAlign = TextAlign.Center
+                    )
+
+                    val reportTitleText = when {
+                        data.gradeName.equals("KG", ignoreCase = true) || data.ruleResult.selectedTemplate.name.contains("KINDERGARTEN", ignoreCase = true) ->
+                            "KINDERGARTEN PROGRESS REPORT CARD"
+                        data.gradeName.contains("G1") || data.gradeName.contains("G2") || data.gradeName.contains("G3") || data.gradeName.contains("G4") || data.gradeName.contains("G5") ->
+                            "PRIMARY PROGRESS REPORT CARD"
+                        data.gradeName.contains("G6") || data.gradeName.contains("G7") || data.gradeName.contains("G8") || data.gradeName.contains("G9") ->
+                            "SECONDARY PROGRESS REPORT CARD"
+                        else ->
+                            "${data.gradeName.uppercase()} PROGRESS REPORT CARD"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .border(0.8.dp, PrimaryPrintHeaderColor, RoundedCornerShape(3.dp))
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(SoftTintSurfaceColor)
+                            .padding(horizontal = 10.dp, vertical = 2.5.dp)
                     ) {
                         Text(
-                            text = "HEIN CHAN MYAE PRIVATE SCHOOL",
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
+                            text = reportTitleText,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
                             color = PrimaryPrintHeaderColor,
-                            letterSpacing = 0.6.sp
+                            letterSpacing = 0.4.sp,
+                            textAlign = TextAlign.Center
                         )
-                        Text(
-                            text = "Grow with Character, Learn with Curiosity, Lead with Discipline",
-                            fontSize = 8.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = AccentGoldColor
-                        )
-                        val reportTitleText = when {
-                            data.gradeName.equals("KG", ignoreCase = true) || data.ruleResult.selectedTemplate.name.contains("KINDERGARTEN", ignoreCase = true) ->
-                                "KINDERGARTEN PROGRESS REPORT CARD"
-                            data.gradeName.contains("G1") || data.gradeName.contains("G2") || data.gradeName.contains("G3") || data.gradeName.contains("G4") || data.gradeName.contains("G5") ->
-                                "PRIMARY PROGRESS REPORT CARD"
-                            data.gradeName.contains("G6") || data.gradeName.contains("G7") || data.gradeName.contains("G8") || data.gradeName.contains("G9") ->
-                                "SECONDARY PROGRESS REPORT CARD"
-                            else ->
-                                "${data.gradeName.uppercase()} PROGRESS REPORT CARD"
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(PrimaryPrintHeaderColor)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = reportTitleText,
-                                    fontSize = 8.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    letterSpacing = 0.4.sp
-                                )
-                            }
-                            Text(
-                                text = "${data.academicYear}  •  ${data.selectedMonth}",
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = PrimaryPrintHeaderColor
-                            )
-                        }
                     }
+                    Text(
+                        text = "Academic Year: ${data.academicYear}   •   Report Month: ${data.selectedMonth}",
+                        fontSize = 8.8.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MutedSlateColor,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(top = 1.dp)
+                    )
                 }
             }
 
@@ -229,11 +228,11 @@ fun KindergartenReportCardSkeleton(
                     .border(1.dp, CrispBorderColor, RoundedCornerShape(4.dp))
                     .clip(RoundedCornerShape(4.dp))
             ) {
-                // Table Header
+                // Table Header (Ink-Friendly Light Tint)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(PrimaryPrintHeaderColor)
+                        .background(SoftTintSurfaceColor)
                         .padding(vertical = 4.dp, horizontal = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -243,7 +242,7 @@ fun KindergartenReportCardSkeleton(
                     PrintTableHeaderCell("Leave Days", Modifier.weight(1f))
                     PrintTableHeaderCell("Attendance %", Modifier.weight(1.2f))
                 }
-                HorizontalDivider(color = CrispBorderColor, thickness = 0.75.dp)
+                HorizontalDivider(color = PrimaryPrintHeaderColor, thickness = 1.dp)
                 // Table Data Row
                 Row(
                     modifier = Modifier
@@ -389,28 +388,28 @@ fun KindergartenReportCardSkeleton(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(Color(0xFF374151))
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                .background(SoftTintSurfaceColor)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = "Subject Name",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 10.sp,
-                                color = Color.White,
+                                color = PrimaryPrintHeaderColor,
                                 modifier = Modifier.weight(2f)
                             )
                             Text(
                                 text = reportMonthTitle,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 10.sp,
-                                color = Color.White,
+                                color = PrimaryPrintHeaderColor,
                                 modifier = Modifier.weight(1f),
                                 textAlign = TextAlign.End
                             )
                         }
 
-                        HorizontalDivider(color = Color(0xFF9CA3AF))
+                        HorizontalDivider(color = PrimaryPrintHeaderColor, thickness = 1.dp)
 
                         val requiredSubjects = listOf(
                             "Myanmar" to true,
@@ -520,28 +519,28 @@ fun KindergartenReportCardSkeleton(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(Color(0xFF374151))
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                .background(SoftTintSurfaceColor)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = "Subject Name",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 10.sp,
-                                color = Color.White,
+                                color = PrimaryPrintHeaderColor,
                                 modifier = Modifier.weight(2f)
                             )
                             Text(
                                 text = reportMonthTitle,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 10.sp,
-                                color = Color.White,
+                                color = PrimaryPrintHeaderColor,
                                 modifier = Modifier.weight(1f),
                                 textAlign = TextAlign.End
                             )
                         }
 
-                        HorizontalDivider(color = Color(0xFF9CA3AF))
+                        HorizontalDivider(color = PrimaryPrintHeaderColor, thickness = 1.dp)
 
                         var mObtained = 0.0
                         var mMax = 0.0
@@ -669,22 +668,22 @@ fun KindergartenReportCardSkeleton(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(Color(0xFF4B5563))
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                .background(SoftTintSurfaceColor)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = "Custom Exam (English International)",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 10.sp,
-                                color = Color.White,
+                                color = PrimaryPrintHeaderColor,
                                 modifier = Modifier.weight(2f)
                             )
                             Text(
                                 text = "Marks / Rank",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 10.sp,
-                                color = Color.White,
+                                color = PrimaryPrintHeaderColor,
                                 modifier = Modifier.weight(1f),
                                 textAlign = TextAlign.End
                             )
@@ -857,7 +856,7 @@ fun KindergartenReportCardSkeleton(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(PrimaryPrintHeaderColor)
+                                .background(SoftTintSurfaceColor)
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
@@ -866,13 +865,13 @@ fun KindergartenReportCardSkeleton(
                                 text = "${pillarSummary.pillarName} (${pillarSummary.myanmarPillarName})",
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White,
+                                color = PrimaryPrintHeaderColor,
                                 modifier = Modifier.weight(1f).padding(end = 6.dp)
                             )
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(3.dp))
-                                    .background(Color(0x33C59B27))
+                                    .background(SoftGoldTintColor)
                                     .border(0.75.dp, AccentGoldColor, RoundedCornerShape(3.dp))
                                     .padding(horizontal = 6.dp, vertical = 1.5.dp)
                             ) {
@@ -880,7 +879,7 @@ fun KindergartenReportCardSkeleton(
                                     text = pillarAvgLabel,
                                     fontSize = 8.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFFEF3C7)
+                                    color = Color(0xFF92600A)
                                 )
                             }
                         }
@@ -1105,12 +1104,12 @@ private fun PrintSgiKpiCard(
     Column(
         modifier = modifier
             .border(
-                width = 1.dp,
+                width = if (isHighlight) 1.dp else 0.8.dp,
                 color = if (isHighlight) AccentGoldColor else CrispBorderColor,
                 shape = RoundedCornerShape(4.dp)
             )
             .clip(RoundedCornerShape(4.dp))
-            .background(if (isHighlight) PrimaryPrintHeaderColor else SoftTintSurfaceColor)
+            .background(if (isHighlight) SoftGoldTintColor else ZebraRowColor)
             .padding(horizontal = 6.dp, vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -1118,14 +1117,14 @@ private fun PrintSgiKpiCard(
             text = label,
             fontSize = 7.5.sp,
             fontWeight = FontWeight.SemiBold,
-            color = if (isHighlight) Color(0xFFFEF3C7) else MutedSlateColor,
+            color = if (isHighlight) Color(0xFF92600A) else MutedSlateColor,
             textAlign = TextAlign.Center
         )
         Text(
             text = value,
             fontSize = 11.sp,
             fontWeight = FontWeight.ExtraBold,
-            color = if (isHighlight) Color.White else PrimaryPrintHeaderColor
+            color = PrimaryPrintHeaderColor
         )
     }
 }
@@ -1134,9 +1133,9 @@ private fun PrintSgiKpiCard(
 private fun PrintTableHeaderCell(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
-        fontSize = 9.5.sp,
+        fontSize = 9.sp,
         fontWeight = FontWeight.Bold,
-        color = Color.White,
+        color = PrimaryPrintHeaderColor,
         textAlign = TextAlign.Center,
         modifier = modifier
     )
@@ -1398,15 +1397,15 @@ private fun PrintOneLineExamTable(
             .border(1.dp, Color(0xFF9CA3AF), RoundedCornerShape(3.dp))
             .clip(RoundedCornerShape(3.dp))
     ) {
-        // Table Header Row
+        // Table Header Row (Ink-Friendly Light Header)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(PrimaryPrintHeaderColor)
+                .background(SoftTintSurfaceColor)
                 .padding(horizontal = 4.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Exam", fontWeight = FontWeight.Bold, fontSize = 8.sp, color = Color.White, modifier = Modifier.weight(1.2f))
+            Text("Exam", fontWeight = FontWeight.Bold, fontSize = 8.sp, color = PrimaryPrintHeaderColor, modifier = Modifier.weight(1.2f))
             subjectTitles.forEach { titleText ->
                 val displayTitle = when {
                     titleText.equals("Mathematics", ignoreCase = true) -> "Math"
@@ -1418,14 +1417,14 @@ private fun PrintOneLineExamTable(
                     titleText.equals("Economics", ignoreCase = true) -> "Econ"
                     else -> titleText
                 }
-                Text(displayTitle, fontWeight = FontWeight.Bold, fontSize = 8.sp, color = Color.White, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+                Text(displayTitle, fontWeight = FontWeight.Bold, fontSize = 8.sp, color = PrimaryPrintHeaderColor, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
             }
-            Text("Total", fontWeight = FontWeight.Bold, fontSize = 8.sp, color = Color.White, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
-            Text("Rank", fontWeight = FontWeight.Bold, fontSize = 8.sp, color = Color.White, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
-            Text("Distinction", fontWeight = FontWeight.Bold, fontSize = 7.5.sp, color = Color.White, modifier = Modifier.weight(1.3f), textAlign = TextAlign.Center)
+            Text("Total", fontWeight = FontWeight.Bold, fontSize = 8.sp, color = PrimaryPrintHeaderColor, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+            Text("Rank", fontWeight = FontWeight.Bold, fontSize = 8.sp, color = PrimaryPrintHeaderColor, modifier = Modifier.weight(1f), textAlign = TextAlign.Center)
+            Text("Distinction", fontWeight = FontWeight.Bold, fontSize = 7.5.sp, color = PrimaryPrintHeaderColor, modifier = Modifier.weight(1.3f), textAlign = TextAlign.Center)
         }
 
-        HorizontalDivider(color = Color(0xFF9CA3AF))
+        HorizontalDivider(color = PrimaryPrintHeaderColor, thickness = 1.dp)
 
         // Exam Rows
         rows.forEachIndexed { idx, r ->
@@ -1876,24 +1875,24 @@ private fun PrintMultiColumnAssessmentTable(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(PrimaryPrintHeaderColor)
+                .background(SoftTintSurfaceColor)
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = sectionTitle,
                 fontWeight = FontWeight.Bold,
-                fontSize = 11.sp,
-                color = Color.White
+                fontSize = 10.5.sp,
+                color = PrimaryPrintHeaderColor
             )
         }
 
-        HorizontalDivider(color = Color(0xFF9CA3AF))
+        HorizontalDivider(color = PrimaryPrintHeaderColor, thickness = 1.dp)
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF2B4C7E))
+                .background(ZebraRowColor)
                 .padding(horizontal = 4.dp, vertical = 3.5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1901,7 +1900,7 @@ private fun PrintMultiColumnAssessmentTable(
                 text = "Subject",
                 fontWeight = FontWeight.Bold,
                 fontSize = fontSizeSmall,
-                color = Color.White,
+                color = PrimaryPrintHeaderColor,
                 modifier = Modifier.weight(subjectWeight)
             )
             completedCols.forEach { col ->
@@ -1909,7 +1908,7 @@ private fun PrintMultiColumnAssessmentTable(
                     text = col.title,
                     fontWeight = FontWeight.Bold,
                     fontSize = fontSizeSmall,
-                    color = Color.White,
+                    color = PrimaryPrintHeaderColor,
                     modifier = Modifier.weight(1f),
                     textAlign = TextAlign.Center
                 )
@@ -1919,7 +1918,7 @@ private fun PrintMultiColumnAssessmentTable(
                     text = "Average",
                     fontWeight = FontWeight.Bold,
                     fontSize = fontSizeSmall,
-                    color = Color.White,
+                    color = PrimaryPrintHeaderColor,
                     modifier = Modifier.weight(1f),
                     textAlign = TextAlign.Center
                 )
@@ -2130,32 +2129,32 @@ private fun PrintEnglishInternationalTable(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(PrimaryPrintHeaderColor)
+                .background(SoftTintSurfaceColor)
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = "English (International)",
                 fontWeight = FontWeight.Bold,
-                fontSize = 11.sp,
-                color = Color.White
+                fontSize = 10.5.sp,
+                color = PrimaryPrintHeaderColor
             )
         }
 
-        HorizontalDivider(color = Color(0xFF9CA3AF))
+        HorizontalDivider(color = PrimaryPrintHeaderColor, thickness = 1.dp)
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF374151))
-                .padding(horizontal = 8.dp, vertical = 3.dp),
+                .background(ZebraRowColor)
+                .padding(horizontal = 8.dp, vertical = 3.5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = "English (Intl)",
                 fontWeight = FontWeight.Bold,
                 fontSize = 10.sp,
-                color = Color.White,
+                color = PrimaryPrintHeaderColor,
                 modifier = Modifier.weight(1.5f)
             )
             customExams.forEach { col ->
@@ -2163,7 +2162,7 @@ private fun PrintEnglishInternationalTable(
                     text = col.seq,
                     fontWeight = FontWeight.Bold,
                     fontSize = 10.sp,
-                    color = Color.White,
+                    color = PrimaryPrintHeaderColor,
                     modifier = Modifier.weight(1f),
                     textAlign = TextAlign.Center
                 )

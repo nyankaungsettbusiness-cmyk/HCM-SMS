@@ -361,14 +361,21 @@ object ReportGeneratorEngine {
         var countMindfulness = 0
 
         pillarsDef.forEach { (pillarKey, myanmarName, pillarEnum) ->
-            val categoriesInPillar = levelCategories.filter { it.pillar.equals(pillarKey, ignoreCase = true) }
+            val pillarRaw = levelCategories.filter { it.pillar.equals(pillarKey, ignoreCase = true) }
+            val matchingIdsByCatName = pillarRaw
+                .groupBy { it.categoryName.trim().lowercase() }
+                .mapValues { (_, rows) -> rows.map { it.id }.toSet() }
+            val categoriesInPillar = pillarRaw
+                .sortedWith(compareBy<HolisticCategoryEntity>({ it.orderIndex }, { it.id }))
+                .distinctBy { it.categoryName.trim().lowercase() }
             val items = mutableListOf<ReportHcmPillarItem>()
             var pillarSum = 0
 
             if (categoriesInPillar.isNotEmpty()) {
                 categoriesInPillar.forEach { cat ->
                     val catNameNorm = cat.categoryName.trim()
-                    val result = studentResults.find { it.categoryId == cat.id }
+                    val candidateIds = matchingIdsByCatName[catNameNorm.lowercase()] ?: setOf(cat.id)
+                    val result = studentResults.find { it.categoryId in candidateIds }
                         ?: studentResults.find {
                             it.categoryName.isNotBlank() &&
                                 it.categoryName.trim().equals(catNameNorm, ignoreCase = true) &&
