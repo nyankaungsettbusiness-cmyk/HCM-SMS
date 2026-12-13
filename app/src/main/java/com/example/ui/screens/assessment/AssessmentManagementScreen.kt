@@ -1350,23 +1350,44 @@ fun AssessmentFormDialog(
                                 assessmentName.replace(selectedGrade, gradeName)
                             } else assessmentName
 
-                            val newEntity = AssessmentEntity(
-                                id = if (assessment != null && selectedGrades.size == 1) assessment.id else 0L,
-                                academicYear = academicYear,
-                                grade = gradeName,
-                                className = selectedClass,
-                                subjectName = finalSubjectName,
-                                subjectType = finalSubjectType,
-                                assessmentType = finalAssessmentType,
-                                assessmentName = finalName,
-                                maxMarks = maxMarks.toIntOrNull() ?: 100,
-                                assessmentDate = assessmentDate,
-                                month = selectedMonth,
-                                weekNumber = if (isWeeklyTest) selectedWeekNumber else "",
-                                description = description,
-                                status = status,
-                                createdBy = assessment?.createdBy ?: currentUserName
-                            )
+                            val isEditingExistingRow = assessment != null &&
+                                (selectedGrades.size == 1 || gradeName.equals(assessment.grade, ignoreCase = true))
+
+                            val newEntity = if (isEditingExistingRow) {
+                                assessment!!.copy(
+                                    academicYear = academicYear,
+                                    grade = gradeName,
+                                    className = selectedClass,
+                                    subjectName = finalSubjectName,
+                                    subjectType = finalSubjectType,
+                                    assessmentType = finalAssessmentType,
+                                    assessmentName = finalName,
+                                    maxMarks = maxMarks.toIntOrNull() ?: 100,
+                                    assessmentDate = assessmentDate,
+                                    month = selectedMonth,
+                                    weekNumber = if (isWeeklyTest) selectedWeekNumber else "",
+                                    description = description,
+                                    status = status
+                                )
+                            } else {
+                                AssessmentEntity(
+                                    id = 0L,
+                                    academicYear = academicYear,
+                                    grade = gradeName,
+                                    className = selectedClass,
+                                    subjectName = finalSubjectName,
+                                    subjectType = finalSubjectType,
+                                    assessmentType = finalAssessmentType,
+                                    assessmentName = finalName,
+                                    maxMarks = maxMarks.toIntOrNull() ?: 100,
+                                    assessmentDate = assessmentDate,
+                                    month = selectedMonth,
+                                    weekNumber = if (isWeeklyTest) selectedWeekNumber else "",
+                                    description = description,
+                                    status = status,
+                                    createdBy = currentUserName
+                                )
+                            }
                             onSave(newEntity)
                         }
                     }

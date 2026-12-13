@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.example.data.report.ReportAssessmentVisibilityManager
 import com.example.data.report.GeneratedReportCardData
 import com.example.data.report.DynamicExamCategoryTable
+import com.example.data.report.engine.DynamicExaminationEngine
 import com.example.data.policy.SchoolPolicy
 
 private val PrimaryPrintHeaderColor = Color(0xFF5E507A)
@@ -496,7 +497,7 @@ fun KindergartenReportCardSkeleton(
                             val scoreStr = if (scoreD != null) {
                                 mObtained += scoreD
                                 mMax += maxD
-                                if (maxD > 0 && (scoreD / maxD) >= 0.80) {
+                                if (maxD > 0 && DynamicExaminationEngine.isDistinctionScore(scoreD, maxD, data.gradeName, subName, row?.distinctionThresholdPct)) {
                                     mDistCount++
                                 }
                                 if (scoreD % 1.0 == 0.0) "${scoreD.toInt()}" else "$scoreD"
@@ -1080,6 +1081,7 @@ private fun getOneLineExamRowsPreview(
             if (table.discoveredExams.isNotEmpty()) {
                 table.discoveredExams.forEach { examName ->
                     val scoreList = mutableListOf<Double?>()
+                    var distCount = 0
                     subjects.forEach { sub ->
                         val row = table.subjectRows.find { s ->
                             s.subjectName.equals(sub, ignoreCase = true) ||
@@ -1094,12 +1096,14 @@ private fun getOneLineExamRowsPreview(
                         }
                         val sc = row?.examScores?.get(examName)
                         scoreList.add(sc)
+                        if (sc != null && DynamicExaminationEngine.isDistinctionScore(sc, 100.0, data.gradeName, sub, row?.distinctionThresholdPct)) {
+                            distCount++
+                        }
                     }
 
                     val validScores = scoreList.filterNotNull()
                     if (validScores.isNotEmpty()) {
                         val totalVal = validScores.sum()
-                        val distCount = validScores.count { it >= 80.0 }
                         val fallbackRank = if (table.classRank != null && table.totalStudentsInClass != null) {
                             "${table.classRank}/${table.totalStudentsInClass}"
                         } else if (table.classRank != null) {
@@ -1125,6 +1129,7 @@ private fun getOneLineExamRowsPreview(
             } else {
                 val examName = table.categoryTitle
                 val scoreList = mutableListOf<Double?>()
+                var distCount = 0
 
                 subjects.forEach { sub ->
                     val row = table.subjectRows.find { s ->
@@ -1140,11 +1145,13 @@ private fun getOneLineExamRowsPreview(
                     }
                     val sc = if (row != null && row.maxPossible > 0 && row.totalObtained > 0.0) row.totalObtained else null
                     scoreList.add(sc)
+                    if (sc != null && DynamicExaminationEngine.isDistinctionScore(sc, 100.0, data.gradeName, sub, row?.distinctionThresholdPct)) {
+                        distCount++
+                    }
                 }
 
                 val validScores = scoreList.filterNotNull()
                 val totalVal = validScores.sum()
-                val distCount = validScores.count { it >= 80.0 }
 
                 val fallbackRank = if (table.classRank != null && table.totalStudentsInClass != null) {
                     "${table.classRank}/${table.totalStudentsInClass}"
@@ -1425,6 +1432,7 @@ private fun PrintPilotTable(
             if (t.discoveredExams.isNotEmpty()) {
                 t.discoveredExams.forEachIndexed { idx, examName ->
                     val scores = mutableMapOf<String, Double>()
+                    var distCount = 0
                     subjects.forEach { sub ->
                         val row = t.subjectRows.find { s ->
                             s.subjectName.equals(sub, ignoreCase = true) ||
@@ -1441,13 +1449,16 @@ private fun PrintPilotTable(
                         val scoreForExam = row?.examScores?.get(examName)
                         if (scoreForExam != null && scoreForExam > 0.0) {
                             scores[sub] = scoreForExam
+                            if (DynamicExaminationEngine.isDistinctionScore(scoreForExam, 100.0, data.gradeName, sub, row.distinctionThresholdPct)) {
+                                distCount++
+                            }
                         }
                     }
                     if (scores.isNotEmpty()) {
                         val totalVal = scores.values.sum()
                         val fallbackRank = if (t.classRank != null && t.totalStudentsInClass != null) "${t.classRank}/${t.totalStudentsInClass}" else if (t.classRank != null) "${t.classRank}" else "-"
                         val rStr = t.examRanks[examName] ?: fallbackRank
-                        val dist = scores.values.count { it >= 80.0 }
+                        val dist = distCount
                         val displayTitle = examName.replace("Secondary ", "").replace("High School ", "").replace("G12 ", "").replace("G10 ", "")
                         cols.add(
                             MultiExamColData(
@@ -1462,15 +1473,19 @@ private fun PrintPilotTable(
                 }
             } else {
                 val scores = mutableMapOf<String, Double>()
+                var distCount = 0
                 subjects.forEach { sub ->
                     val row = t.subjectRows.find { s -> s.subjectName.equals(sub, ignoreCase = true) }
                     if (row != null && row.maxPossible > 0 && row.totalObtained > 0.0) {
                         scores[sub] = row.totalObtained
+                        if (DynamicExaminationEngine.isDistinctionScore(row.totalObtained, row.maxPossible, data.gradeName, sub, row.distinctionThresholdPct)) {
+                            distCount++
+                        }
                     }
                 }
                 if (scores.isNotEmpty()) {
                     val totalVal = scores.values.sum()
-                    val dist = scores.values.count { it >= 80.0 }
+                    val dist = distCount
                     val rStr = if (t.classRank != null && t.totalStudentsInClass != null) "${t.classRank}/${t.totalStudentsInClass}" else if (t.classRank != null) "${t.classRank}" else "-"
                     cols.add(
                         MultiExamColData(
@@ -1496,7 +1511,8 @@ private fun PrintPilotTable(
             completedCols = completedCols,
             showAverageColumn = (completedCols.size >= 4),
             rankLabel = "Rank",
-            showDistinctionRow = true
+            showDistinctionRow = true,
+            gradeName = data.gradeName
         )
     }
 }
@@ -1525,6 +1541,7 @@ private fun PrintCetTable(
             if (t.discoveredExams.isNotEmpty()) {
                 t.discoveredExams.forEachIndexed { idx, examName ->
                     val scores = mutableMapOf<String, Double>()
+                    var distCount = 0
                     subjects.forEach { sub ->
                         val row = t.subjectRows.find { s ->
                             s.subjectName.equals(sub, ignoreCase = true) ||
@@ -1540,13 +1557,16 @@ private fun PrintCetTable(
                         val scoreForExam = row?.examScores?.get(examName)
                         if (scoreForExam != null && scoreForExam > 0.0) {
                             scores[sub] = scoreForExam
+                            if (DynamicExaminationEngine.isDistinctionScore(scoreForExam, 100.0, data.gradeName, sub, row.distinctionThresholdPct)) {
+                                distCount++
+                            }
                         }
                     }
                     if (scores.isNotEmpty()) {
                         val totalVal = scores.values.sum()
                         val fallbackRank = if (t.classRank != null && t.totalStudentsInClass != null) "${t.classRank}/${t.totalStudentsInClass}" else if (t.classRank != null) "${t.classRank}" else "-"
                         val rStr = t.examRanks[examName] ?: fallbackRank
-                        val dist = scores.values.count { it >= 80.0 }
+                        val dist = distCount
                         val displayTitle = examName.replace("Secondary ", "").replace("High School ", "").replace("G12 ", "").replace("G10 ", "")
                         cols.add(
                             MultiExamColData(
@@ -1561,15 +1581,19 @@ private fun PrintCetTable(
                 }
             } else {
                 val scores = mutableMapOf<String, Double>()
+                var distCount = 0
                 subjects.forEach { sub ->
                     val row = t.subjectRows.find { s -> s.subjectName.equals(sub, ignoreCase = true) }
                     if (row != null && row.maxPossible > 0 && row.totalObtained > 0.0) {
                         scores[sub] = row.totalObtained
+                        if (DynamicExaminationEngine.isDistinctionScore(row.totalObtained, row.maxPossible, data.gradeName, sub, row.distinctionThresholdPct)) {
+                            distCount++
+                        }
                     }
                 }
                 if (scores.isNotEmpty()) {
                     val totalVal = scores.values.sum()
-                    val dist = scores.values.count { it >= 80.0 }
+                    val dist = distCount
                     val rStr = if (t.classRank != null && t.totalStudentsInClass != null) "${t.classRank}/${t.totalStudentsInClass}" else if (t.classRank != null) "${t.classRank}" else "-"
                     cols.add(
                         MultiExamColData(
@@ -1595,7 +1619,8 @@ private fun PrintCetTable(
             completedCols = completedCols,
             showAverageColumn = (completedCols.size >= 4),
             rankLabel = "Rank",
-            showDistinctionRow = true
+            showDistinctionRow = true,
+            gradeName = data.gradeName
         )
     }
 }
@@ -1630,7 +1655,8 @@ private fun PrintMultiColumnAssessmentTable(
     completedCols: List<MultiExamColData>,
     showAverageColumn: Boolean = false,
     rankLabel: String = "Rank",
-    showDistinctionRow: Boolean = true
+    showDistinctionRow: Boolean = true,
+    gradeName: String = ""
 ) {
     if (completedCols.isEmpty()) return
 
@@ -1868,7 +1894,7 @@ private fun PrintMultiColumnAssessmentTable(
                         var subSum = 0.0
                         completedCols.forEach { col -> subSum += (col.subjectScores[subName] ?: 0.0) }
                         val subAvg = if (completedCols.isNotEmpty()) subSum / completedCols.size else 0.0
-                        if (subAvg >= 80.0) avgDistCount++
+                        if (DynamicExaminationEngine.isDistinctionScore(subAvg, 100.0, gradeName, subName)) avgDistCount++
                     }
 
                     Text(

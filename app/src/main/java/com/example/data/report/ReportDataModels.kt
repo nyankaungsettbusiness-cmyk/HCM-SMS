@@ -21,7 +21,8 @@ data class DynamicSubjectScore(
     val averagePercentage: Double,
     val gradeLetter: String,
     val isPass: Boolean,
-    val distinctionBadge: String
+    val distinctionBadge: String,
+    val distinctionThresholdPct: Double = 75.0
 )
 
 data class DynamicExamCategoryTable(

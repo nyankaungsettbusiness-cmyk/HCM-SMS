@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
@@ -579,6 +580,20 @@ private fun ReportCardsScreenContent(
                             Text("Download PDF", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
 
+                        Button(
+                            onClick = {
+                                val (success, message) = ReportCardGenerator(context).sharePdf(pdfFile, data)
+                                if (!success) showMessage(message)
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Share", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+
                         OutlinedButton(
                             onClick = { showTestManagerModal = true },
                             shape = RoundedCornerShape(8.dp),
@@ -756,6 +771,14 @@ private fun ReportCardsScreenContent(
                                         }
                                     ) {
                                         Icon(Icons.Default.Download, contentDescription = "Download PDF")
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val (success, message) = ReportCardGenerator(context).sharePdf(pdfFile, data)
+                                            if (!success) showMessage(message)
+                                        }
+                                    ) {
+                                        Icon(Icons.Default.Share, contentDescription = "Share PDF")
                                     }
                                     IconButton(
                                         onClick = {

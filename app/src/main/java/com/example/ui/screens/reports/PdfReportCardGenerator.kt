@@ -16,6 +16,7 @@ import android.text.TextPaint
 import com.example.data.report.GeneratedReportCardData
 import com.example.data.report.DynamicExamCategoryTable
 import com.example.data.report.ReportAssessmentVisibilityManager
+import com.example.data.report.engine.DynamicExaminationEngine
 import com.example.data.policy.SchoolPolicy
 import java.io.File
 import java.io.FileOutputStream
@@ -72,16 +73,17 @@ object PdfReportCardGenerator {
         score: Double?,
         maxScore: Double = 100.0,
         subjectName: String = "",
-        defaultColor: Int = COLOR_TEXT_DARK
+        defaultColor: Int = COLOR_TEXT_DARK,
+        gradeName: String = "",
+        explicitThresholdPct: Double? = null
     ): Int {
         if (score == null) return defaultColor
         val pct = if (maxScore > 0 && maxScore != 100.0) (score / maxScore) * 100.0 else score
-        val isMath = subjectName.contains("Math", ignoreCase = true)
-        val distThreshold = if (isMath) 80.0 else 75.0
+        val distThreshold = explicitThresholdPct ?: DynamicExaminationEngine.getDistinctionThresholdPct(gradeName, subjectName)
         val passThreshold = 40.0
         return when {
             pct < passThreshold -> COLOR_FAIL_RED
-            pct >= distThreshold -> COLOR_DISTINCTION_GREEN
+            pct + 1e-6 >= distThreshold -> COLOR_DISTINCTION_GREEN
             else -> defaultColor
         }
     }
@@ -717,7 +719,7 @@ object PdfReportCardGenerator {
                         }
 
                         val scoreColor = if (isCore && kgScoreVal != null) {
-                            getScoreColor(kgScoreVal, kgMaxVal, subName)
+                            getScoreColor(kgScoreVal, kgMaxVal, subName, gradeName = data.gradeName, explicitThresholdPct = row?.distinctionThresholdPct)
                         } else COLOR_TEXT_DARK
 
                         val subScorePaint = TextPaint().apply {
@@ -747,7 +749,11 @@ object PdfReportCardGenerator {
                         "${monthlyTable.classRank}"
                     } else "-"
 
-                    val distCount = monthlyTable?.subjectRows?.count { it.category == "ACADEMIC" && it.maxPossible > 0 && (it.totalObtained / it.maxPossible) >= 0.80 } ?: 0
+                    val distCount = monthlyTable?.subjectRows?.count {
+                        it.category == "ACADEMIC" &&
+                            it.maxPossible > 0 &&
+                            DynamicExaminationEngine.isDistinctionScore(it.totalObtained, it.maxPossible, data.gradeName, it.subjectName, it.distinctionThresholdPct)
+                    } ?: 0
                     val distStr = if (coreTotalMax > 0) "$distCount" else "-"
 
                     val sumColWidth = CONTENT_WIDTH / 3f
@@ -838,7 +844,7 @@ object PdfReportCardGenerator {
                         val markVal = if (hasMark && scoreD != null) {
                             mObtained += scoreD
                             mMax += maxD
-                            if (maxD > 0 && (scoreD / maxD) >= 0.80) {
+                            if (maxD > 0 && DynamicExaminationEngine.isDistinctionScore(scoreD, maxD, data.gradeName, subName, row?.distinctionThresholdPct)) {
                                 mDistCount++
                             }
                             if (scoreD % 1.0 == 0.0) "${scoreD.toInt()}" else "$scoreD"
@@ -847,7 +853,7 @@ object PdfReportCardGenerator {
                         }
 
                         val markColor = if (hasMark && scoreD != null) {
-                            getScoreColor(scoreD, maxD, subName)
+                            getScoreColor(scoreD, maxD, subName, gradeName = data.gradeName, explicitThresholdPct = row?.distinctionThresholdPct)
                         } else COLOR_TEXT_DARK
 
                         val currentMarkPaint = if (markColor != COLOR_TEXT_DARK) {
@@ -990,7 +996,8 @@ object PdfReportCardGenerator {
                     subjectTitles = academicSubjects,
                     rows = defaultRows,
                     borderPaint = borderPaint,
-                    innerLinePaint = innerLinePaint
+                    innerLinePaint = innerLinePaint,
+                    gradeName = data.gradeName
                 )
                 ctx.curY = curY
             }
@@ -1040,7 +1047,8 @@ object PdfReportCardGenerator {
                     subjectTitles = academicSubjects,
                     rows = defaultRows,
                     borderPaint = borderPaint,
-                    innerLinePaint = innerLinePaint
+                    innerLinePaint = innerLinePaint,
+                    gradeName = data.gradeName
                 )
                 ctx.curY = curY
             }
@@ -1090,7 +1098,8 @@ object PdfReportCardGenerator {
                     subjectTitles = academicSubjects,
                     rows = defaultRows,
                     borderPaint = borderPaint,
-                    innerLinePaint = innerLinePaint
+                    innerLinePaint = innerLinePaint,
+                    gradeName = data.gradeName
                 )
                 ctx.curY = curY
             }
@@ -1528,6 +1537,7 @@ object PdfReportCardGenerator {
                 if (table.discoveredExams.isNotEmpty()) {
                     table.discoveredExams.forEach { examName ->
                         val scoreList = mutableListOf<Double?>()
+                        var distCount = 0
                         subjects.forEach { sub ->
                             val row = table.subjectRows.find { s ->
                                 s.subjectName.equals(sub, ignoreCase = true) ||
@@ -1542,12 +1552,14 @@ object PdfReportCardGenerator {
                             }
                             val score = row?.examScores?.get(examName)
                             scoreList.add(score)
+                            if (score != null && DynamicExaminationEngine.isDistinctionScore(score, 100.0, data.gradeName, sub, row?.distinctionThresholdPct)) {
+                                distCount++
+                            }
                         }
 
                         val validScores = scoreList.filterNotNull()
                         if (validScores.isNotEmpty()) {
                             val totalVal = validScores.sum()
-                            val distCount = validScores.count { it >= 80.0 }
                             val fallbackRank = if (table.classRank != null && table.totalStudentsInClass != null) {
                                 "${table.classRank}/${table.totalStudentsInClass}"
                             } else if (table.classRank != null) {
@@ -1575,6 +1587,7 @@ object PdfReportCardGenerator {
                 } else {
                     val examName = table.categoryTitle
                     val scoreList = mutableListOf<Double?>()
+                    var distCount = 0
 
                     subjects.forEach { sub ->
                         val row = table.subjectRows.find { s ->
@@ -1590,11 +1603,13 @@ object PdfReportCardGenerator {
                         }
                         val score = if (row != null && row.maxPossible > 0 && row.totalObtained > 0.0) row.totalObtained else null
                         scoreList.add(score)
+                        if (score != null && DynamicExaminationEngine.isDistinctionScore(score, 100.0, data.gradeName, sub, row?.distinctionThresholdPct)) {
+                            distCount++
+                        }
                     }
 
                     val validScores = scoreList.filterNotNull()
                     val totalVal = validScores.sum()
-                    val distCount = validScores.count { it >= 80.0 }
 
                     val fallbackRank = if (table.classRank != null && table.totalStudentsInClass != null) {
                         "${table.classRank}/${table.totalStudentsInClass}"
@@ -1632,7 +1647,8 @@ object PdfReportCardGenerator {
         subjectTitles: List<String>,
         rows: List<OneLineExamRow>,
         borderPaint: Paint,
-        innerLinePaint: Paint
+        innerLinePaint: Paint,
+        gradeName: String = ""
     ): Float {
         if (rows.isEmpty()) return startY
 
@@ -1734,7 +1750,7 @@ object PdfReportCardGenerator {
                 r.subjectScores.forEachIndexed { sIdx, sVal ->
                     val rawScore = r.rawScores.getOrNull(sIdx)
                     val subTitle = r.subjectTitles.getOrNull(sIdx) ?: subjectTitles.getOrNull(sIdx) ?: ""
-                    val targetPaint = when (getScoreColor(rawScore, 100.0, subTitle)) {
+                    val targetPaint = when (getScoreColor(rawScore, 100.0, subTitle, gradeName = gradeName)) {
                         COLOR_DISTINCTION_GREEN -> cellTextPaintGreen
                         COLOR_FAIL_RED -> cellTextPaintRed
                         else -> cellTextPaint
@@ -1961,6 +1977,7 @@ object PdfReportCardGenerator {
             if (t.discoveredExams.isNotEmpty()) {
                 t.discoveredExams.forEachIndexed { idx, examName ->
                     val scores = mutableMapOf<String, Double?>()
+                    var distCount = 0
                     subjects.forEach { sub ->
                         val row = t.subjectRows.find { s ->
                             s.subjectName.equals(sub, ignoreCase = true) ||
@@ -1976,6 +1993,9 @@ object PdfReportCardGenerator {
                         // STRICT ISOLATION: Must only take marks belonging to this exact examName!
                         val scoreForExam = row?.examScores?.get(examName)
                         scores[sub] = scoreForExam
+                        if (scoreForExam != null && DynamicExaminationEngine.isDistinctionScore(scoreForExam, 100.0, data.gradeName, sub, row.distinctionThresholdPct)) {
+                            distCount++
+                        }
                     }
                     val validScores = scores.values.filterNotNull()
                     // ONLY display column if student actually has marks for this exam
@@ -1983,7 +2003,7 @@ object PdfReportCardGenerator {
                         val totalVal = validScores.sum()
                         val fallbackRank = if (t.classRank != null && t.totalStudentsInClass != null) "${t.classRank}/${t.totalStudentsInClass}" else if (t.classRank != null) "${t.classRank}" else "-"
                         val rStr = t.examRanks[examName] ?: fallbackRank
-                        val dist = validScores.count { it >= 80.0 }
+                        val dist = distCount
                         val displayTitle = examName.replace("Secondary ", "").replace("High School ", "").replace("G12 ", "").replace("G10 ", "")
                         completedCols.add(
                             MultiExamColData(
@@ -1998,14 +2018,19 @@ object PdfReportCardGenerator {
                 }
             } else {
                 val scores = mutableMapOf<String, Double?>()
+                var distCount = 0
                 subjects.forEach { sub ->
                     val row = t.subjectRows.find { s -> s.subjectName.equals(sub, ignoreCase = true) }
-                    scores[sub] = if (row != null && row.maxPossible > 0 && row.totalObtained > 0.0) row.totalObtained else null
+                    val scoreVal = if (row != null && row.maxPossible > 0 && row.totalObtained > 0.0) row.totalObtained else null
+                    scores[sub] = scoreVal
+                    if (row != null && scoreVal != null && DynamicExaminationEngine.isDistinctionScore(scoreVal, row.maxPossible, data.gradeName, sub, row.distinctionThresholdPct)) {
+                        distCount++
+                    }
                 }
                 val validScores = scores.values.filterNotNull()
                 if (validScores.isNotEmpty()) {
                     val totalVal = validScores.sum()
-                    val dist = validScores.count { it >= 80.0 }
+                    val dist = distCount
                     val rStr = if (t.classRank != null && t.totalStudentsInClass != null) "${t.classRank}/${t.totalStudentsInClass}" else if (t.classRank != null) "${t.classRank}" else "-"
                     completedCols.add(
                         MultiExamColData(
@@ -2032,7 +2057,8 @@ object PdfReportCardGenerator {
             innerLinePaint = innerLinePaint,
             showAverageColumn = (completedCols.size >= 4),
             rankLabel = "Rank",
-            showDistinctionRow = true
+            showDistinctionRow = true,
+            gradeName = data.gradeName
         )
     }
 
@@ -2064,6 +2090,7 @@ object PdfReportCardGenerator {
             if (t.discoveredExams.isNotEmpty()) {
                 t.discoveredExams.forEachIndexed { idx, examName ->
                     val scores = mutableMapOf<String, Double?>()
+                    var distCount = 0
                     subjects.forEach { sub ->
                         val row = t.subjectRows.find { s ->
                             s.subjectName.equals(sub, ignoreCase = true) ||
@@ -2078,13 +2105,16 @@ object PdfReportCardGenerator {
                         }
                         val scoreForExam = row?.examScores?.get(examName)
                         scores[sub] = scoreForExam
+                        if (scoreForExam != null && DynamicExaminationEngine.isDistinctionScore(scoreForExam, 100.0, data.gradeName, sub, row.distinctionThresholdPct)) {
+                            distCount++
+                        }
                     }
                     val validScores = scores.values.filterNotNull()
                     if (validScores.isNotEmpty()) {
                         val totalVal = validScores.sum()
                         val fallbackRank = if (t.classRank != null && t.totalStudentsInClass != null) "${t.classRank}/${t.totalStudentsInClass}" else if (t.classRank != null) "${t.classRank}" else "-"
                         val rStr = t.examRanks[examName] ?: fallbackRank
-                        val dist = validScores.count { it >= 80.0 }
+                        val dist = distCount
                         val displayTitle = examName.replace("Secondary ", "").replace("High School ", "").replace("G12 ", "").replace("G10 ", "")
                         completedCols.add(
                             MultiExamColData(
@@ -2099,14 +2129,19 @@ object PdfReportCardGenerator {
                 }
             } else {
                 val scores = mutableMapOf<String, Double?>()
+                var distCount = 0
                 subjects.forEach { sub ->
                     val row = t.subjectRows.find { s -> s.subjectName.equals(sub, ignoreCase = true) }
-                    scores[sub] = if (row != null && row.maxPossible > 0 && row.totalObtained > 0.0) row.totalObtained else null
+                    val scoreVal = if (row != null && row.maxPossible > 0 && row.totalObtained > 0.0) row.totalObtained else null
+                    scores[sub] = scoreVal
+                    if (row != null && scoreVal != null && DynamicExaminationEngine.isDistinctionScore(scoreVal, row.maxPossible, data.gradeName, sub, row.distinctionThresholdPct)) {
+                        distCount++
+                    }
                 }
                 val validScores = scores.values.filterNotNull()
                 if (validScores.isNotEmpty()) {
                     val totalVal = validScores.sum()
-                    val dist = validScores.count { it >= 80.0 }
+                    val dist = distCount
                     val rStr = if (t.classRank != null && t.totalStudentsInClass != null) "${t.classRank}/${t.totalStudentsInClass}" else if (t.classRank != null) "${t.classRank}" else "-"
                     completedCols.add(
                         MultiExamColData(
@@ -2133,7 +2168,8 @@ object PdfReportCardGenerator {
             innerLinePaint = innerLinePaint,
             showAverageColumn = (completedCols.size >= 4),
             rankLabel = "Rank",
-            showDistinctionRow = true
+            showDistinctionRow = true,
+            gradeName = data.gradeName
         )
     }
 
@@ -2248,7 +2284,8 @@ object PdfReportCardGenerator {
         innerLinePaint: Paint,
         showAverageColumn: Boolean = false,
         rankLabel: String = "Rank",
-        showDistinctionRow: Boolean = true
+        showDistinctionRow: Boolean = true,
+        gradeName: String = ""
     ): Float {
         if (completedCols.isEmpty()) return startY
 
@@ -2351,7 +2388,7 @@ object PdfReportCardGenerator {
                     } else {
                         "-"
                     }
-                    val scPaint = when (getScoreColor(sc, 100.0, subName)) {
+                    val scPaint = when (getScoreColor(sc, 100.0, subName, gradeName = gradeName)) {
                         COLOR_DISTINCTION_GREEN -> textCenterGreenPaint
                         COLOR_FAIL_RED -> textCenterRedPaint
                         else -> textCenterPaint
@@ -2364,7 +2401,7 @@ object PdfReportCardGenerator {
                     val avgVal = if (validCount > 0) sumScore / validCount else 0.0
                     val avgStr = if (validCount > 0) (if (avgVal % 1.0 == 0.0) "${avgVal.toInt()}" else String.format("%.1f", avgVal)) else "-"
                     val avgPaint = if (validCount > 0) {
-                        when (getScoreColor(avgVal, 100.0, subName)) {
+                        when (getScoreColor(avgVal, 100.0, subName, gradeName = gradeName)) {
                             COLOR_DISTINCTION_GREEN -> textCenterGreenPaint
                             COLOR_FAIL_RED -> textCenterRedPaint
                             else -> textCenterPaint
@@ -2434,7 +2471,7 @@ object PdfReportCardGenerator {
                         val subAvg = if (subCount > 0) subSum / subCount else 0.0
                         if (subCount > 0) {
                             hasAnyDist = true
-                            if (subAvg >= 80.0) avgDistCount++
+                            if (DynamicExaminationEngine.isDistinctionScore(subAvg, 100.0, gradeName, subName)) avgDistCount++
                         }
                     }
                     val distDisplay = if (hasAnyDist) "$avgDistCount" else "-"

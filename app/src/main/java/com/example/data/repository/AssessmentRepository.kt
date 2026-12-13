@@ -7,6 +7,7 @@ import com.example.data.local.entity.AssessmentStatus
 import com.example.data.local.entity.AssessmentSubjectEntity
 import com.example.data.sync.SyncManager
 import kotlinx.coroutines.flow.Flow
+import java.util.UUID
 
 class AssessmentRepository(private val assessmentDao: AssessmentDao) {
 
@@ -47,7 +48,14 @@ class AssessmentRepository(private val assessmentDao: AssessmentDao) {
     }
 
     suspend fun saveAssessment(assessment: AssessmentEntity): Long {
-        val dirtyEntity = assessment.copy(isDirty = true, updatedAt = System.currentTimeMillis())
+        val existingDb = if (assessment.id > 0L) assessmentDao.getAssessmentByIdDirect(assessment.id) else null
+        val preservedUuid = assessment.uuid.ifBlank { existingDb?.uuid.orEmpty() }
+            .ifBlank { UUID.randomUUID().toString() }
+        val dirtyEntity = assessment.copy(
+            uuid = preservedUuid,
+            isDirty = true,
+            updatedAt = System.currentTimeMillis()
+        )
         val id = if (assessment.id == 0L) {
             assessmentDao.insertAssessment(dirtyEntity)
         } else {

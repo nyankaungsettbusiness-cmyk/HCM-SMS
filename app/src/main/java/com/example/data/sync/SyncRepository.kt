@@ -2332,7 +2332,7 @@ class SyncRepository(
         var pushed = 0; var pulled = 0
 
         val remoteMap = try {
-            client.from("assessments").select().decodeList<AssessmentSupabaseDto>()
+            fetchAllRemotePaged<AssessmentSupabaseDto>(client, "assessments", 1000L)
                 .associateBy { it.uuid }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e

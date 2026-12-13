@@ -1,11 +1,15 @@
 package com.example.ui.screens.reports
 
+import android.app.Activity
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.content.FileProvider
 import com.example.data.report.GeneratedReportCardData
 import java.io.File
 
@@ -100,6 +104,50 @@ class ReportCardGenerator(private val context: Context) {
             }
         } catch (e: Exception) {
             Pair(false, "Error saving PDF file: ${e.localizedMessage}")
+        }
+    }
+
+    /**
+     * Shares the generated PDF file via Android Share Sheet (Telegram, Viber, WhatsApp, Email, etc.)
+     * using FileProvider without requiring manual Downloads saving first.
+     */
+    fun sharePdf(sourcePdf: File, data: GeneratedReportCardData): Pair<Boolean, String> {
+        return try {
+            if (!sourcePdf.exists() || sourcePdf.length() == 0L) {
+                return Pair(false, "PDF file is not ready to share yet.")
+            }
+            val sanitizedStudentName = data.student.name
+                .replace("\\s+".toRegex(), "")
+                .replace("/", "_")
+                .ifBlank { "Student" }
+            val fileName = "${data.academicYear}_${data.gradeName}_${sanitizedStudentName}_${data.selectedMonth}.pdf"
+                .replace("/", "_")
+            val shareDir = File(context.cacheDir, "shared_reports").apply { mkdirs() }
+            val shareFile = File(shareDir, fileName)
+            sourcePdf.copyTo(shareFile, overwrite = true)
+
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                shareFile
+            )
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/pdf"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "Report Card - ${data.student.name} (${data.gradeName}, ${data.selectedMonth})")
+                putExtra(Intent.EXTRA_TEXT, "${data.student.name} (${data.gradeName}) - ${data.selectedMonth} Report Card")
+                clipData = ClipData.newUri(context.contentResolver, fileName, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(shareIntent, "Share Report Card via...").apply {
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            context.startActivity(chooser)
+            Pair(true, "Opening share options...")
+        } catch (e: Exception) {
+            Pair(false, "Error sharing PDF: ${e.localizedMessage}")
         }
     }
 

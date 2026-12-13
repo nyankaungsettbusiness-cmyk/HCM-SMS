@@ -91,6 +91,42 @@ object DynamicExaminationEngine {
         return Pair(strictlyAhead + 1, totalCohort)
     }
 
+    fun getDistinctionThresholdPct(gradeName: String, subjectName: String): Double {
+        val sub = subjectName.trim().lowercase()
+        val isHighSchool = com.example.data.policy.SchoolPolicy.isHighSchool(gradeName)
+        return if (isHighSchool) {
+            if (sub.contains("myanmar") || sub.contains("english")) 75.0 else 80.0
+        } else {
+            if (sub.contains("math")) 80.0 else 75.0
+        }
+    }
+
+    fun resolveMarkDistinctionThresholdPct(
+        gradeName: String,
+        subjectName: String,
+        marks: List<StudentMarkEntity>
+    ): Double {
+        val policyFromMark = marks
+            .asSequence()
+            .filter { it.distinctionMark in 1..it.maxMarks && it.maxMarks > 0 }
+            .maxByOrNull { it.updatedAt }
+            ?.let { (it.distinctionMark.toDouble() / it.maxMarks.toDouble()) * 100.0 }
+        return policyFromMark ?: getDistinctionThresholdPct(gradeName, subjectName)
+    }
+
+    fun isDistinctionScore(
+        score: Double?,
+        maxScore: Double = 100.0,
+        gradeName: String = "",
+        subjectName: String = "",
+        explicitThresholdPct: Double? = null
+    ): Boolean {
+        if (score == null) return false
+        val pct = if (maxScore > 0.0 && maxScore != 100.0) (score / maxScore) * 100.0 else score
+        val threshold = explicitThresholdPct ?: getDistinctionThresholdPct(gradeName, subjectName)
+        return pct + 1e-6 >= threshold
+    }
+
     fun calculateAllTestRankSummary(
         studentId: Long,
         gradeName: String,
@@ -334,10 +370,11 @@ object DynamicExaminationEngine {
                 }
 
                 val avgPct = if (subMax > 0) (subObtained / subMax) * 100.0 else 0.0
+                val distThresholdPct = resolveMarkDistinctionThresholdPct(gradeName, subName, subMarks)
                 val gradeLetter = computeGradeLetter(avgPct)
                 val isPass = avgPct >= 50.0
                 val distinction = when {
-                    avgPct >= 85.0 -> "Distinction (D)"
+                    avgPct + 1e-6 >= distThresholdPct -> "Distinction (D)"
                     avgPct >= 75.0 -> "Merit (M)"
                     avgPct >= 50.0 -> "Pass (P)"
                     else -> "Needs Improvement"
@@ -353,7 +390,8 @@ object DynamicExaminationEngine {
                         averagePercentage = (avgPct * 10.0).roundToInt() / 10.0,
                         gradeLetter = gradeLetter,
                         isPass = isPass,
-                        distinctionBadge = distinction
+                        distinctionBadge = distinction,
+                        distinctionThresholdPct = distThresholdPct
                     )
                 )
 
@@ -535,11 +573,12 @@ object DynamicExaminationEngine {
             }
 
             val avgPct = if (subMax > 0) (subObtained / subMax) * 100.0 else 0.0
+            val distThresholdPct = resolveMarkDistinctionThresholdPct("KG", subName, subMarks)
             val gradeLetter = if (hasAnyMark) computeGradeLetter(avgPct) else "-"
             val isPass = avgPct >= 50.0
             val distinction = when {
                 !hasAnyMark -> "-"
-                avgPct >= 85.0 -> "Distinction (D)"
+                avgPct + 1e-6 >= distThresholdPct -> "Distinction (D)"
                 avgPct >= 75.0 -> "Merit (M)"
                 avgPct >= 50.0 -> "Pass (P)"
                 else -> "Needs Improvement"
@@ -555,7 +594,8 @@ object DynamicExaminationEngine {
                     averagePercentage = if (hasAnyMark) (avgPct * 10.0).roundToInt() / 10.0 else 0.0,
                     gradeLetter = gradeLetter,
                     isPass = isPass,
-                    distinctionBadge = distinction
+                    distinctionBadge = distinction,
+                    distinctionThresholdPct = distThresholdPct
                 )
             )
 
@@ -691,11 +731,12 @@ object DynamicExaminationEngine {
                 }
 
                 val avgPct = if (hasMark && maxVal > 0) (markVal / maxVal) * 100.0 else 0.0
+                val distThresholdPct = resolveMarkDistinctionThresholdPct(gradeName, subName, listOfNotNull(markObj))
                 val gradeLetter = if (hasMark) computeGradeLetter(avgPct) else "-"
                 val isPass = hasMark && markVal >= (maxVal * 0.40)
                 val distinctionBadge = when {
                     !hasMark -> "-"
-                    avgPct >= 80.0 -> "Distinction (D)"
+                    avgPct + 1e-6 >= distThresholdPct -> "Distinction (D)"
                     avgPct >= 75.0 -> "Merit (M)"
                     avgPct >= 40.0 -> "Pass (P)"
                     else -> "Needs Improvement"
@@ -710,7 +751,8 @@ object DynamicExaminationEngine {
                     averagePercentage = if (hasMark) (avgPct * 10.0).roundToInt() / 10.0 else 0.0,
                     gradeLetter = gradeLetter,
                     isPass = isPass,
-                    distinctionBadge = distinctionBadge
+                    distinctionBadge = distinctionBadge,
+                    distinctionThresholdPct = distThresholdPct
                 )
             }
 
@@ -768,11 +810,12 @@ object DynamicExaminationEngine {
                 }
 
                 val avgPct = if (hasMark && maxVal > 0) (markVal / maxVal) * 100.0 else 0.0
+                val distThresholdPct = resolveMarkDistinctionThresholdPct(gradeName, subName, listOfNotNull(markObj))
                 val gradeLetter = if (hasMark) computeGradeLetter(avgPct) else "-"
                 val isPass = hasMark && markVal >= (maxVal * 0.40)
                 val distinctionBadge = when {
                     !hasMark -> "-"
-                    avgPct >= 80.0 -> "Distinction (D)"
+                    avgPct + 1e-6 >= distThresholdPct -> "Distinction (D)"
                     avgPct >= 75.0 -> "Merit (M)"
                     avgPct >= 40.0 -> "Pass (P)"
                     else -> "Needs Improvement"
@@ -787,7 +830,8 @@ object DynamicExaminationEngine {
                     averagePercentage = if (hasMark) (avgPct * 10.0).roundToInt() / 10.0 else 0.0,
                     gradeLetter = gradeLetter,
                     isPass = isPass,
-                    distinctionBadge = distinctionBadge
+                    distinctionBadge = distinctionBadge,
+                    distinctionThresholdPct = distThresholdPct
                 )
             }
 
@@ -900,6 +944,7 @@ object DynamicExaminationEngine {
                         totalObt += obt
                         totalMax += maxM
                         val pct = if (maxM > 0) (obt / maxM) * 100.0 else 0.0
+                        val distThresholdPct = resolveMarkDistinctionThresholdPct(gradeName, subName, listOfNotNull(markObj))
                         subRows.add(
                             DynamicSubjectScore(
                                 subjectName = subName,
@@ -910,7 +955,8 @@ object DynamicExaminationEngine {
                                 averagePercentage = (pct * 10.0).roundToInt() / 10.0,
                                 gradeLetter = computeGradeLetter(pct),
                                 isPass = pct >= 50.0,
-                                distinctionBadge = if (pct >= 80.0) "Distinction (D)" else "-"
+                                distinctionBadge = if (pct + 1e-6 >= distThresholdPct) "Distinction (D)" else "-",
+                                distinctionThresholdPct = distThresholdPct
                             )
                         )
                     }
@@ -1038,8 +1084,8 @@ object DynamicExaminationEngine {
                         obtainedSum += markVal
                         val maxVal = markObj.maxMarks.toDouble()
                         maxSum += maxVal
-                        val pct = if (maxVal > 0) (markVal / maxVal) * 100.0 else 0.0
-                        if (pct >= 80.0) distCount++
+                        val dThresh = resolveMarkDistinctionThresholdPct(gradeName, subName, listOf(markObj))
+                        if (isDistinctionScore(markVal, maxVal, gradeName, subName, dThresh)) distCount++
                     }
                 }
 
@@ -1091,8 +1137,8 @@ object DynamicExaminationEngine {
                     obtainedSum += markVal
                     val maxVal = markObj.maxMarks.toDouble()
                     maxSum += maxVal
-                    val pct = if (maxVal > 0) (markVal / maxVal) * 100.0 else 0.0
-                    if (pct >= 80.0) distCount++
+                    val dThresh = resolveMarkDistinctionThresholdPct(gradeName, subName, listOf(markObj))
+                    if (isDistinctionScore(markVal, maxVal, gradeName, subName, dThresh)) distCount++
                 }
             }
 
@@ -1144,11 +1190,12 @@ object DynamicExaminationEngine {
                         totalObt += obt
                         totalMax += maxM
                         val pct = if (maxM > 0) (obt / maxM) * 100.0 else 0.0
-                        if (pct >= 80.0) distCount++
+                        val dThresh = resolveMarkDistinctionThresholdPct(gradeName, subName, listOfNotNull(markObj))
+                        if (isDistinctionScore(obt, maxM, gradeName, subName, dThresh)) distCount++
 
                         val gradeLetter = computeGradeLetter(pct)
                         val distBadge = when {
-                            pct >= 85.0 -> "Distinction (D)"
+                            pct + 1e-6 >= dThresh -> "Distinction (D)"
                             pct >= 75.0 -> "Merit (M)"
                             pct >= 50.0 -> "Pass (P)"
                             else -> "Needs Improvement"
@@ -1164,7 +1211,8 @@ object DynamicExaminationEngine {
                                 averagePercentage = (pct * 10.0).roundToInt() / 10.0,
                                 gradeLetter = gradeLetter,
                                 isPass = pct >= 50.0,
-                                distinctionBadge = distBadge
+                                distinctionBadge = distBadge,
+                                distinctionThresholdPct = dThresh
                             )
                         )
                     } else {
