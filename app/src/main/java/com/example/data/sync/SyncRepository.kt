@@ -262,9 +262,6 @@ class SyncRepository(
                 from += pageSize
             }
             return allItems
-        } finally {
-            runCachedRemoteStudents = null
-            runCachedRemoteAssessments = null
         }
     }
 
@@ -286,9 +283,6 @@ class SyncRepository(
         } catch (e: Exception) {
             Log.w(TAG, "Supabase connectivity test note: ${e.message}")
             false
-        } finally {
-            runCachedRemoteStudents = null
-            runCachedRemoteAssessments = null
         }
     }
 
@@ -379,9 +373,6 @@ class SyncRepository(
             } catch (e: Exception) {
                 Log.e(TAG, "Error clearing all dirty flags: ${e.message}", e)
             }
-        } finally {
-            runCachedRemoteStudents = null
-            runCachedRemoteAssessments = null
         }
     }
 
@@ -421,9 +412,6 @@ class SyncRepository(
             } catch (e: Exception) {
                 Log.e(TAG, "Error marking all dirty: ${e.message}", e)
             }
-        } finally {
-            runCachedRemoteStudents = null
-            runCachedRemoteAssessments = null
         }
     }
 
@@ -700,9 +688,6 @@ class SyncRepository(
         } catch (e: Exception) {
             Log.e(TAG, "Error during student push sync: ${e.message}", e)
             SyncResult.Error(e.message ?: "Unknown sync error", e)
-        } finally {
-            runCachedRemoteStudents = null
-            runCachedRemoteAssessments = null
         }
     }
 
@@ -4717,9 +4702,6 @@ class SyncRepository(
                 identifier = identifier,
                 message = "Offline or network error (${e.message}). Saved locally in Room SQLite database and queued for sync."
             )
-        } finally {
-            runCachedRemoteStudents = null
-            runCachedRemoteAssessments = null
         }
     }
 
@@ -4747,9 +4729,6 @@ class SyncRepository(
         } catch (e: Exception) {
             Log.w(TAG, "Error syncing outbox entry ${entry.id}: ${e.message}")
             false
-        } finally {
-            runCachedRemoteStudents = null
-            runCachedRemoteAssessments = null
         }
     }
 }
