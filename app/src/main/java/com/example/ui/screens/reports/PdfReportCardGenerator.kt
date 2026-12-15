@@ -163,8 +163,7 @@ object PdfReportCardGenerator {
         renderAllSections(pass1Ctx, data)
         val totalPages = pass1Ctx.currentPageNum
 
-        val code = if (data.student.studentCode.isNotBlank()) data.student.studentCode else data.student.id.toString()
-        val fileName = "ReportCard_preview_${code}_${data.selectedMonth}_${data.academicYear}.pdf"
+        val fileName = "Preview_" + ReportCardGenerator.buildReportPdfFileName(data)
         val file = File(context.cacheDir, fileName)
 
         try {
@@ -871,25 +870,27 @@ object PdfReportCardGenerator {
                         var kgScoreVal: Double? = null
                         var kgMaxVal = 100.0
                         var kgDistThresholdPct: Double? = null
-                        if (isCore) {
-                            val row = monthlyTable?.subjectRows?.find { s ->
-                                s.subjectName.equals(subName, ignoreCase = true) ||
-                                        (subName == "English (Language)" && s.subjectName.equals("English", ignoreCase = true)) ||
-                                        (subName == "Mathematics" && s.subjectName.equals("Math", ignoreCase = true)) ||
-                                        (subName == "English (Phonics)" && s.subjectName.contains("Phonics", ignoreCase = true))
-                            }
+                        val row = monthlyTable?.subjectRows?.find { s ->
+                            s.subjectName.equals(subName, ignoreCase = true) ||
+                                    (subName == "English (Language)" && (s.subjectName.equals("English", ignoreCase = true) || s.subjectName.contains("Language", ignoreCase = true))) ||
+                                    (subName == "Mathematics" && s.subjectName.equals("Math", ignoreCase = true)) ||
+                                    (subName == "English (Phonics)" && s.subjectName.contains("Phonics", ignoreCase = true)) ||
+                                    (subName == "PE (Additional)" && (s.subjectName.equals("PE", ignoreCase = true) || s.subjectName.contains("Physical", ignoreCase = true))) ||
+                                    (subName == "Music (Additional)" && s.subjectName.contains("Music", ignoreCase = true))
+                        }
 
-                            if (row != null && row.maxPossible > 0 && (row.totalObtained > 0.0 || row.examScores.values.any { it != null })) {
-                                val scoreVal = row.totalObtained
-                                val maxVal = row.maxPossible
-                                kgScoreVal = scoreVal
-                                kgMaxVal = maxVal
-                                kgDistThresholdPct = row.distinctionThresholdPct
+                        if (row != null && row.maxPossible > 0 && (row.totalObtained > 0.0 || row.examScores.values.any { it != null })) {
+                            val scoreVal = row.totalObtained
+                            val maxVal = row.maxPossible
+                            kgScoreVal = scoreVal
+                            kgMaxVal = maxVal
+                            kgDistThresholdPct = row.distinctionThresholdPct
+                            if (isCore) {
                                 coreTotalObtained += scoreVal
                                 coreTotalMax += maxVal
-                                rowScoreStr = if (scoreVal % 1.0 == 0.0) "${scoreVal.toInt()}" else "$scoreVal"
                             }
-                        } else {
+                            rowScoreStr = if (scoreVal % 1.0 == 0.0) "${scoreVal.toInt()}" else "$scoreVal"
+                        } else if (!isCore) {
                             rowScoreStr = "(-)"
                         }
 

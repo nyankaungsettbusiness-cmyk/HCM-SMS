@@ -277,9 +277,12 @@ class MarksViewModel(
         val normSubject = subject.trim()
 
         val markMap = marks.associateBy { it.studentId }
+        val marksByCode = marks.filter { it.studentCode.isNotBlank() }
+            .associateBy { it.studentCode.trim().uppercase() }
 
         students.map { student ->
             val existing = markMap[student.id]
+                ?: if (student.studentCode.isNotBlank()) marksByCode[student.studentCode.trim().uppercase()] else null
             val draft = drafts[MarkEditKey(asmId, normSubject, student.id)]
 
             if (draft != null) {
@@ -340,15 +343,9 @@ class MarksViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val pendingDraftCount: StateFlow<Int> = combine(
-        draftEdits,
-        selectedAssessment,
-        selectedSubject
-    ) { drafts, assessment, subject ->
-        val asmId = assessment?.id ?: 0L
-        val normSubject = subject.trim()
-        drafts.keys.count { it.assessmentId == asmId && it.subjectName == normSubject }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+    val pendingDraftCount: StateFlow<Int> = draftEdits
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     init {
         viewModelScope.launch {
@@ -570,6 +567,12 @@ class MarksViewModel(
         if (_isSaving.value) return
 
         val rows = editableMarkRows.value
+        val currentAsmId = assessment.id
+        val currentNormSubject = selectedSubject.value.trim()
+        val otherDrafts = draftEdits.value.filterKeys {
+            it.assessmentId != currentAsmId || !it.subjectName.equals(currentNormSubject, ignoreCase = true)
+        }.filterValues { it.errorMessage == null && (it.obtainedMarks != null || it.remarks.isNotBlank() || !it.questionMarksJson.isNullOrBlank()) }
+
         val invalidRows = rows.filter { it.errorMessage != null }
         val validCandidateRows = rows.filter { row ->
             row.errorMessage == null && (
@@ -578,7 +581,7 @@ class MarksViewModel(
             )
         }
 
-        if (validCandidateRows.isEmpty()) {
+        if (validCandidateRows.isEmpty() && otherDrafts.isEmpty()) {
             if (invalidRows.isNotEmpty()) {
                 val firstErr = invalidRows.first()
                 onComplete(false, "Cannot save: ${firstErr.studentName} (${firstErr.errorMessage})")
@@ -594,7 +597,7 @@ class MarksViewModel(
                 val now = System.currentTimeMillis()
                 val subject = selectedSubject.value.trim()
                 val markEntities = mutableListOf<StudentMarkEntity>()
-                val savedStudentIds = mutableSetOf<Long>()
+                val savedDraftKeys = mutableSetOf<MarkEditKey>()
 
                 for (row in validCandidateRows) {
                     val isClearedExisting = row.existingId > 0L &&
@@ -610,7 +613,7 @@ class MarksViewModel(
                         row.questionMarks.isEmpty()
 
                     if (isBlankNew) {
-                        savedStudentIds.add(row.studentId)
+                        savedDraftKeys.add(MarkEditKey(assessment.id, subject, row.studentId))
                         continue
                     }
 
@@ -639,17 +642,51 @@ class MarksViewModel(
                             isDeleted = isClearedExisting
                         )
                     )
-                    savedStudentIds.add(row.studentId)
+                    savedDraftKeys.add(MarkEditKey(assessment.id, subject, row.studentId))
+                }
+
+                // Also persist any unsaved drafts from other subjects/assessments switched prior to clicking Save
+                if (otherDrafts.isNotEmpty()) {
+                    val allStudentsById = (classStudents.value + (studentRepository.allStudents.firstOrNull() ?: emptyList()))
+                        .associateBy { it.id }
+                    val allAsmById = availableAssessments.value.associateBy { it.id }
+                    for ((dKey, dVal) in otherDrafts) {
+                        val st = allStudentsById[dKey.studentId] ?: continue
+                        val maxM = allAsmById[dKey.assessmentId]?.maxMarks ?: 100
+                        markEntities.add(
+                            StudentMarkEntity(
+                                id = 0L,
+                                assessmentId = dKey.assessmentId,
+                                studentId = dKey.studentId,
+                                studentCode = st.studentCode,
+                                studentName = st.name,
+                                rollNo = st.rollNumber,
+                                subjectName = dKey.subjectName,
+                                maxMarks = maxM,
+                                obtainedMarks = dVal.obtainedMarks,
+                                passMark = dVal.passMark,
+                                distinctionMark = dVal.distinctionMark,
+                                isPassed = dVal.isPassed,
+                                isDistinction = dVal.isDistinction,
+                                remarks = dVal.remarks,
+                                questionMarksJson = dVal.questionMarksJson,
+                                updatedAt = now,
+                                updatedBy = currentUserName,
+                                uuid = java.util.UUID.randomUUID().toString(),
+                                isDirty = true,
+                                isDeleted = false
+                            )
+                        )
+                        savedDraftKeys.add(dKey)
+                    }
                 }
 
                 if (markEntities.isNotEmpty()) {
                     marksRepository.saveMarks(markEntities)
                 }
 
-                // Clear drafts only for saved valid rows; keep any invalid rows so teacher can fix them
-                draftEdits.value = draftEdits.value.filterKeys { key ->
-                    !(key.assessmentId == assessment.id && key.subjectName == subject && key.studentId in savedStudentIds)
-                }
+                // Clear all persisted draft keys across subjects/assessments
+                draftEdits.value = draftEdits.value.filterKeys { key -> key !in savedDraftKeys }
 
                 val savedCount = markEntities.size
                 val msg = when {

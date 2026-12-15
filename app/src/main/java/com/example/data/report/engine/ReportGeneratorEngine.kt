@@ -35,8 +35,18 @@ object ReportGeneratorEngine {
         options: com.example.data.report.ReportGenerationOptions = com.example.data.report.ReportGenerationOptions()
     ): GeneratedReportCardData? {
 
+        // Normalize orphan marks linked to another local studentId with the same studentCode
+        val studentCodeNorm = student.studentCode.trim().uppercase()
+        val effectiveMarks = if (studentCodeNorm.isNotBlank()) {
+            studentMarks.map { m ->
+                if (m.studentCode.trim().uppercase() == studentCodeNorm && m.studentId != student.id) {
+                    m.copy(studentId = student.id)
+                } else m
+            }
+        } else studentMarks
+
         // Check if student has any records in assessments/marks, attendance, or HCM
-        val studentMarksForStudent = studentMarks.filter { !it.isDeleted && it.studentId == student.id }
+        val studentMarksForStudent = effectiveMarks.filter { !it.isDeleted && it.studentId == student.id }
         val attendanceForStudent = attendanceRecords.filter {
             !it.isDeleted &&
                 it.studentId == student.id &&
@@ -65,7 +75,7 @@ object ReportGeneratorEngine {
             gradeName = student.gradeName,
             selectedMonthOrPeriod = selectedMonth,
             allAssessments = allAssessments,
-            studentMarks = studentMarks,
+            studentMarks = effectiveMarks,
             academicYear = academicYear,
             allStudents = allStudents,
             studentClass = student.className,
@@ -107,7 +117,7 @@ object ReportGeneratorEngine {
                 studentId = student.id,
                 gradeName = student.gradeName,
                 allAssessments = allAssessments,
-                studentMarks = studentMarks,
+                studentMarks = effectiveMarks,
                 academicYear = academicYear
             )
             if (allPct != null) Pair(true, allPct) else Pair(false, 0.0)
@@ -170,7 +180,7 @@ object ReportGeneratorEngine {
             studentId = student.id,
             gradeName = student.gradeName,
             allAssessments = allAssessments,
-            studentMarks = studentMarks,
+            studentMarks = effectiveMarks,
             academicYear = academicYear,
             allStudents = allStudents,
             studentClass = student.className

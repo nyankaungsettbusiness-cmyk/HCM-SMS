@@ -520,26 +520,27 @@ fun KindergartenReportCardSkeleton(
                         )
 
                         requiredSubjects.forEachIndexed { idx, (subName, isCore) ->
-                            val displayScore = if (!isCore) {
-                                "(-)"
-                            } else {
-                                val row = monthlyTable?.subjectRows?.find { s ->
-                                    s.subjectName.equals(subName, ignoreCase = true) ||
-                                            (subName == "English (Language)" && s.subjectName.equals("English", ignoreCase = true)) ||
-                                            (subName == "Mathematics" && s.subjectName.equals("Math", ignoreCase = true)) ||
-                                            (subName == "English (Phonics)" && s.subjectName.contains("Phonics", ignoreCase = true))
-                                }
+                            val row = monthlyTable?.subjectRows?.find { s ->
+                                s.subjectName.equals(subName, ignoreCase = true) ||
+                                        (subName == "English (Language)" && (s.subjectName.equals("English", ignoreCase = true) || s.subjectName.contains("Language", ignoreCase = true))) ||
+                                        (subName == "Mathematics" && s.subjectName.equals("Math", ignoreCase = true)) ||
+                                        (subName == "English (Phonics)" && s.subjectName.contains("Phonics", ignoreCase = true)) ||
+                                        (subName == "PE (Additional)" && (s.subjectName.equals("PE", ignoreCase = true) || s.subjectName.contains("Physical", ignoreCase = true))) ||
+                                        (subName == "Music (Additional)" && s.subjectName.contains("Music", ignoreCase = true))
+                            }
 
-                                if (row != null && row.maxPossible > 0 && row.totalObtained > 0.0) {
-                                    val scoreVal = row.totalObtained
-                                    val maxVal = row.maxPossible
+                            val displayScore = if (row != null && row.maxPossible > 0 && (row.totalObtained > 0.0 || row.examScores.values.any { it != null })) {
+                                val scoreVal = row.totalObtained
+                                val maxVal = row.maxPossible
+                                if (isCore) {
                                     coreTotalObtained += scoreVal
                                     coreTotalMax += maxVal
-
-                                    if (scoreVal % 1.0 == 0.0) "${scoreVal.toInt()}" else "$scoreVal"
-                                } else {
-                                    "-"
                                 }
+                                if (scoreVal % 1.0 == 0.0) "${scoreVal.toInt()}" else "$scoreVal"
+                            } else if (!isCore) {
+                                "(-)"
+                            } else {
+                                "-"
                             }
 
                             Row(

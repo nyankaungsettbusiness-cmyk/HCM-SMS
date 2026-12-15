@@ -611,7 +611,7 @@ private fun ReportCardsScreenContent(
                         OutlinedButton(
                             onClick = {
                                 reportViewModel.logPrint(data)
-                                printPdfFile(context, pdfFile, "ReportCard_${data.student.studentCode}")
+                                printPdfFile(context, pdfFile, ReportCardGenerator.buildReportPdfFileName(data).removeSuffix(".pdf"))
                                 showMessage("Printing Report Card...")
                             },
                             shape = RoundedCornerShape(8.dp),
@@ -787,7 +787,7 @@ private fun ReportCardsScreenContent(
                                     IconButton(
                                         onClick = {
                                             reportViewModel.logPrint(data)
-                                            printPdfFile(context, pdfFile, "ReportCard_${data.student.studentCode}")
+                                            printPdfFile(context, pdfFile, ReportCardGenerator.buildReportPdfFileName(data).removeSuffix(".pdf"))
                                             showMessage("Printing Report Card...")
                                         }
                                     ) {

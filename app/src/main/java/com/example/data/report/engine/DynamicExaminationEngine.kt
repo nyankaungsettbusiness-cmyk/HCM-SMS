@@ -582,7 +582,9 @@ object DynamicExaminationEngine {
         // Filter assessments for KG that are strictly MONTHLY TESTS only and match academic year
         val kgAssessments = allAssessments.filter { asm ->
             val g = asm.grade.trim().lowercase()
-            val matchesGrade = (g == "kg" || g.contains("kindergarten") || g.contains("preschool") || g.isBlank()) &&
+            val gKey = com.example.ui.viewmodel.ExamRankingViewModel.normalizeGradeKey(asm.grade)
+            val matchesGrade = (g == "kg" || gKey == "KG" || g.contains("kindergarten") || g.contains("preschool") || g.isBlank() ||
+                    asm.grade.equals("ALL GRADES", ignoreCase = true) || asm.grade.equals("ALL", ignoreCase = true)) &&
                     (asm.assessmentType.uppercase().contains("MONTHLY") || asm.assessmentName.uppercase().contains("MONTHLY")) &&
                     !asm.assessmentType.uppercase().contains("CET") &&
                     !asm.assessmentType.uppercase().contains("PILOT") &&
@@ -644,14 +646,21 @@ object DynamicExaminationEngine {
         var sumObtainedAcademic = 0.0
         var sumMaxAcademic = 0.0
 
+        val hasMyanmarMarks = categoryMarks.any { it.subjectName.equals("Myanmar", ignoreCase = true) }
+
         allKgSubjects.forEach { subName ->
             val isAcademic = academicSubjectsDef.contains(subName)
             val subCategory = if (isAcademic) "ACADEMIC" else "ADDITIONAL"
 
             val subMarks = categoryMarks.filter { mark ->
-                mark.subjectName.equals(subName, ignoreCase = true) ||
-                        (subName == "English (Language)" && mark.subjectName.equals("English", ignoreCase = true)) ||
-                        (subName == "Mathematics" && mark.subjectName.equals("Math", ignoreCase = true))
+                val sn = mark.subjectName.trim()
+                sn.equals(subName, ignoreCase = true) ||
+                        (subName == "Myanmar" && !hasMyanmarMarks && (sn.equals("All Subjects", ignoreCase = true) || sn.equals("All", ignoreCase = true))) ||
+                        (subName == "English (Phonics)" && sn.contains("Phonics", ignoreCase = true)) ||
+                        (subName == "English (Language)" && (sn.equals("English", ignoreCase = true) || sn.contains("Language", ignoreCase = true))) ||
+                        (subName == "Mathematics" && (sn.equals("Math", ignoreCase = true) || sn.startsWith("Math", ignoreCase = true))) ||
+                        (subName == "PE" && (sn.equals("PE", ignoreCase = true) || sn.contains("Physical Education", ignoreCase = true) || sn.contains("(PE)", ignoreCase = true))) ||
+                        (subName == "Music" && (sn.equals("Music", ignoreCase = true) || sn.contains("Music", ignoreCase = true)))
             }
 
             val scoreMap = mutableMapOf<String, Double?>()

@@ -29,12 +29,11 @@ class ReportCardGenerator(private val context: Context) {
 
     /**
      * Saves the generated PDF file physically inside /Download/HCM Report Cards/ folder.
-     * File name format: AcademicYear_Grade_StudentName_Month.pdf
+     * File name format: StudentName_Grade_Month.pdf
      */
     fun saveToDownloads(sourcePdf: File, data: GeneratedReportCardData): Pair<Boolean, String> {
         return try {
-            val sanitizedStudentName = data.student.name.replace("\\s+".toRegex(), "").replace("/", "_")
-            val fileName = "${data.academicYear}_${data.gradeName}_${sanitizedStudentName}_${data.selectedMonth}.pdf"
+            val fileName = buildReportPdfFileName(data)
             val subFolder = "HCM Report Cards"
 
             var mediaStoreSaved = false
@@ -116,12 +115,7 @@ class ReportCardGenerator(private val context: Context) {
             if (!sourcePdf.exists() || sourcePdf.length() == 0L) {
                 return Pair(false, "PDF file is not ready to share yet.")
             }
-            val sanitizedStudentName = data.student.name
-                .replace("\\s+".toRegex(), "")
-                .replace("/", "_")
-                .ifBlank { "Student" }
-            val fileName = "${data.academicYear}_${data.gradeName}_${sanitizedStudentName}_${data.selectedMonth}.pdf"
-                .replace("/", "_")
+            val fileName = buildReportPdfFileName(data)
             val shareDir = File(context.cacheDir, "shared_reports").apply { mkdirs() }
             val shareFile = File(shareDir, fileName)
             sourcePdf.copyTo(shareFile, overwrite = true)
@@ -152,6 +146,29 @@ class ReportCardGenerator(private val context: Context) {
     }
 
     companion object {
+        fun buildReportPdfFileName(data: GeneratedReportCardData): String {
+            val cleanName = data.student.name
+                .trim()
+                .replace(Regex("[\\\\/:*?\"<>|]+"), "_")
+                .replace(Regex("\\s+"), "_")
+                .ifBlank { data.student.studentCode.ifBlank { "Student_${data.student.id}" } }
+            val cleanGrade = listOfNotNull(
+                data.gradeName.trim().takeIf { it.isNotBlank() },
+                data.className.trim().takeIf {
+                    it.isNotBlank() &&
+                        !it.equals("All", ignoreCase = true) &&
+                        !it.equals("None", ignoreCase = true) &&
+                        it != "-"
+                }
+            ).joinToString("-").replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_")
+            val cleanPeriod = data.selectedMonth
+                .trim()
+                .replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_")
+            return listOf(cleanName, cleanGrade, cleanPeriod)
+                .filter { it.isNotBlank() }
+                .joinToString("_") + ".pdf"
+        }
+
         fun generate(context: Context, data: GeneratedReportCardData): File {
             return ReportCardGenerator(context).generateReportCardPdf(data)
         }

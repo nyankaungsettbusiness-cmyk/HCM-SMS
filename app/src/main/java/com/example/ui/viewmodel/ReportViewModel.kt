@@ -294,7 +294,7 @@ class ReportViewModel(private val repository: ReportRepository) : ViewModel() {
                 academicYear = data.academicYear,
                 reportType = data.ruleResult.selectedTemplate.displayName,
                 assessmentPeriodName = data.selectedMonth,
-                fileName = "ReportCard_${data.student.studentCode}_${data.selectedMonth}_${data.academicYear}.pdf",
+                fileName = com.example.ui.screens.reports.ReportCardGenerator.buildReportPdfFileName(data),
                 fileSizeBytes = 245000L,
                 exportedBy = "Class Teacher",
                 exportedAtTimestamp = System.currentTimeMillis()

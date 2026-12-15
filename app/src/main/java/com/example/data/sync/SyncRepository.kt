@@ -12,6 +12,9 @@ import io.github.jan.supabase.postgrest.query.Count
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.net.InetAddress
 import java.net.URI
@@ -72,6 +75,75 @@ class SyncRepository(
     @Volatile
     var lastSyncErrorDetail: String? = null
         private set
+
+    @Volatile
+    private var runCachedRemoteStudents: List<StudentSupabaseDto>? = null
+
+    @Volatile
+    private var runCachedRemoteAssessments: List<AssessmentSupabaseDto>? = null
+
+    private data class LocalStudentMaps(
+        val byId: Map<Long, StudentEntity>,
+        val byUuid: Map<String, StudentEntity>,
+        val byCode: Map<String, StudentEntity>
+    )
+
+    private suspend fun buildCanonicalStudentMaps(): LocalStudentMaps {
+        // studentDao.getAllStudentsList() is ordered id DESC -> putIfAbsent picks the exact same
+        // canonical newest row per studentCode/uuid as StudentRepository.allStudents & ReportRepository.allStudents!
+        val all = studentDao.getAllStudentsList()
+        val byId = HashMap<Long, StudentEntity>(all.size * 2)
+        val byUuid = HashMap<String, StudentEntity>(all.size * 2)
+        val byCode = HashMap<String, StudentEntity>(all.size * 2)
+        for (st in all) {
+            byId[st.id] = st
+            if (st.uuid.isNotBlank()) byUuid.putIfAbsent(st.uuid, st)
+            if (st.studentCode.isNotBlank()) byCode.putIfAbsent(st.studentCode.trim().uppercase(), st)
+        }
+        return LocalStudentMaps(byId, byUuid, byCode)
+    }
+
+    private suspend fun getOrFetchRemoteStudents(
+        client: SupabaseClient,
+        forceRefresh: Boolean = false
+    ): List<StudentSupabaseDto> {
+        if (!forceRefresh) {
+            runCachedRemoteStudents?.let { return it }
+        }
+        val fetched = try {
+            fetchAllRemotePaged<StudentSupabaseDto>(client, "students", 1000L)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w(TAG, "getOrFetchRemoteStudents failed: ${e.message}")
+            emptyList()
+        }
+        if (fetched.isNotEmpty()) {
+            runCachedRemoteStudents = fetched
+        }
+        return fetched
+    }
+
+    private suspend fun getOrFetchRemoteAssessments(
+        client: SupabaseClient,
+        forceRefresh: Boolean = false
+    ): List<AssessmentSupabaseDto> {
+        if (!forceRefresh) {
+            runCachedRemoteAssessments?.let { return it }
+        }
+        val fetched = try {
+            fetchAllRemotePaged<AssessmentSupabaseDto>(client, "assessments", 1000L)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w(TAG, "getOrFetchRemoteAssessments failed: ${e.message}")
+            emptyList()
+        }
+        if (fetched.isNotEmpty()) {
+            runCachedRemoteAssessments = fetched
+        }
+        return fetched
+    }
 
     private fun isFatalSchemaOrAuthError(message: String?): Boolean {
         if (message.isNullOrBlank()) return false
@@ -190,6 +262,9 @@ class SyncRepository(
                 from += pageSize
             }
             return allItems
+        } finally {
+            runCachedRemoteStudents = null
+            runCachedRemoteAssessments = null
         }
     }
 
@@ -211,6 +286,9 @@ class SyncRepository(
         } catch (e: Exception) {
             Log.w(TAG, "Supabase connectivity test note: ${e.message}")
             false
+        } finally {
+            runCachedRemoteStudents = null
+            runCachedRemoteAssessments = null
         }
     }
 
@@ -301,6 +379,9 @@ class SyncRepository(
             } catch (e: Exception) {
                 Log.e(TAG, "Error clearing all dirty flags: ${e.message}", e)
             }
+        } finally {
+            runCachedRemoteStudents = null
+            runCachedRemoteAssessments = null
         }
     }
 
@@ -340,6 +421,9 @@ class SyncRepository(
             } catch (e: Exception) {
                 Log.e(TAG, "Error marking all dirty: ${e.message}", e)
             }
+        } finally {
+            runCachedRemoteStudents = null
+            runCachedRemoteAssessments = null
         }
     }
 
@@ -472,6 +556,9 @@ class SyncRepository(
         } catch (e: Exception) {
             Log.e(TAG, "Error in pushAllPendingDataOnly: ${e.message}", e)
             SyncResult.Error("Pending Sync အမှား: ${e.message ?: "Unknown error"}")
+        } finally {
+            runCachedRemoteStudents = null
+            runCachedRemoteAssessments = null
         }
     }
 
@@ -586,6 +673,9 @@ class SyncRepository(
         } catch (e: Exception) {
             Log.e(TAG, "Master upload error: ${e.message}", e)
             SyncResult.Error("Master Push အမှား: ${e.message ?: "Unknown error"}")
+        } finally {
+            runCachedRemoteStudents = null
+            runCachedRemoteAssessments = null
         }
     }
 
@@ -610,6 +700,9 @@ class SyncRepository(
         } catch (e: Exception) {
             Log.e(TAG, "Error during student push sync: ${e.message}", e)
             SyncResult.Error(e.message ?: "Unknown sync error", e)
+        } finally {
+            runCachedRemoteStudents = null
+            runCachedRemoteAssessments = null
         }
     }
 
@@ -634,118 +727,93 @@ class SyncRepository(
 
         return try {
             lastSyncErrorDetail = null
+            runCachedRemoteStudents = null
+            runCachedRemoteAssessments = null
             var totalPushed = 0
             var totalPulled = 0
 
             onProgress("အခြေခံ Settings & Users စစ်ဆေးနေသည်...")
-            // 1. Users
-            val (pUsers, lUsers) = syncUsersInternal(client)
-            totalPushed += pUsers; totalPulled += lUsers
+            coroutineScope {
+                val usersJob = async { syncUsersInternal(client) }
+                val yearThenSettingsJob = async {
+                    val (pY, lY) = syncAcademicYearsInternal(client)
+                    val (pS, lS) = syncSchoolSettingsInternal(client)
+                    Pair(pY + pS, lY + lS)
+                }
+                val gradesJob = async { syncGradesInternal(client) }
+                val classesJob = async { syncSchoolClassesInternal(client) }
+                val subjectsJob = async { syncSubjectsInternal(client) }
+                val aTypesJob = async { syncAssessmentTypesInternal(client) }
+                val customExamsJob = async { syncCustomExamsInternal(client) }
+                val policiesJob = async { syncGradingPoliciesInternal(client) }
+                val periodsJob = async { syncAssessmentPeriodsInternal(client) }
 
-            // 2. Academic Years (Synced BEFORE school_settings so active academic year is resolved and aligned)
-            val (pYears, lYears) = syncAcademicYearsInternal(client)
-            totalPushed += pYears; totalPulled += lYears
+                gradesJob.await().let { totalPushed += it.first; totalPulled += it.second }
+                subjectsJob.await().let { totalPushed += it.first; totalPulled += it.second }
+                val refsResult = syncGradeSubjectCrossRefsInternal(client)
+                totalPushed += refsResult.first; totalPulled += refsResult.second
 
-            // 3. School Settings
-            val (pSettings, lSettings) = syncSchoolSettingsInternal(client)
-            totalPushed += pSettings; totalPulled += lSettings
-
-            // 4. Grades
-            val (pGrades, lGrades) = syncGradesInternal(client)
-            totalPushed += pGrades; totalPulled += lGrades
-
-            // 5. School Classes
-            val (pClasses, lClasses) = syncSchoolClassesInternal(client)
-            totalPushed += pClasses; totalPulled += lClasses
-
-            // 6. Subjects
-            val (pSubjects, lSubjects) = syncSubjectsInternal(client)
-            totalPushed += pSubjects; totalPulled += lSubjects
-
-            // 7. Grade-Subject Cross Refs
-            val (pRefs, lRefs) = syncGradeSubjectCrossRefsInternal(client)
-            totalPushed += pRefs; totalPulled += lRefs
-
-            // 8. Assessment Types
-            val (pATypes, lATypes) = syncAssessmentTypesInternal(client)
-            totalPushed += pATypes; totalPulled += lATypes
-
-            // 9. Custom Exams
-            val (pExams, lExams) = syncCustomExamsInternal(client)
-            totalPushed += pExams; totalPulled += lExams
-
-            // 10. Grading Policies
-            val (pPolicies, lPolicies) = syncGradingPoliciesInternal(client)
-            totalPushed += pPolicies; totalPulled += lPolicies
-
-            // 11. Assessment Periods
-            val (pPeriods, lPeriods) = syncAssessmentPeriodsInternal(client)
-            totalPushed += pPeriods; totalPulled += lPeriods
+                listOf(usersJob, yearThenSettingsJob, classesJob, aTypesJob, customExamsJob, policiesJob, periodsJob)
+                    .awaitAll()
+                    .forEach { (p, l) -> totalPushed += p; totalPulled += l }
+            }
 
             onProgress("ကျောင်းသား & ဆရာစာရင်း Sync လုပ်နေသည်...")
-            // 12. Students
-            val (pStudents, lStudents) = syncStudentsInternal(client)
-            totalPushed += pStudents; totalPulled += lStudents
+            coroutineScope {
+                val studentsJob = async { syncStudentsInternal(client) }
+                val teachersJob = async { syncTeachersInternal(client) }
+                val hCatJob = async { syncHolisticCategoriesInternal(client) }
+                val sCatJob = async { syncSgiCategoriesInternal(client) }
+                listOf(studentsJob, teachersJob, hCatJob, sCatJob)
+                    .awaitAll()
+                    .forEach { (p, l) -> totalPushed += p; totalPulled += l }
+            }
 
-            // 13. Teachers
-            val (pTeachers, lTeachers) = syncTeachersInternal(client)
-            totalPushed += pTeachers; totalPulled += lTeachers
-
-            onProgress("ကျောင်းခေါ်ချိန် Sync လုပ်နေသည်...")
+            onProgress("ကျောင်းခေါ်ချိန် & စာမေးပွဲ Sync လုပ်နေသည်...")
             var deltaAttPushed = 0
-            // 14. Attendance Records (Prioritized immediately after Students so heavy marks/holistic tables cannot starve attendance)
-            val (pAttendance, lAttendance) = syncAttendanceInternal(
-                client = client,
-                onBatchSynced = { delta ->
-                    deltaAttPushed += delta
-                    onProgress("ကျောင်းခေါ်ချိန် တင်ပို့ပြီး: $deltaAttPushed ခု...")
+            coroutineScope {
+                val attJob = async {
+                    syncAttendanceInternal(
+                        client = client,
+                        onBatchSynced = { delta ->
+                            deltaAttPushed += delta
+                            onProgress("ကျောင်းခေါ်ချိန် တင်ပို့ပြီး: $deltaAttPushed ခု...")
+                        }
+                    )
                 }
-            )
-            totalPushed += pAttendance; totalPulled += lAttendance
+                val asmJob = async { syncAssessmentsInternal(client) }
+                val (pAtt, lAtt) = attJob.await()
+                val (pAsm, lAsm) = asmJob.await()
+                totalPushed += pAtt + pAsm
+                totalPulled += lAtt + lAsm
+            }
 
-            onProgress("စာမေးပွဲ & အမှတ်စာရင်း Sync လုပ်နေသည်...")
-            // 15. Assessments
-            val (pAssessments, lAssessments) = syncAssessmentsInternal(client)
-            totalPushed += pAssessments; totalPulled += lAssessments
-
-            // 16. Student Marks
+            onProgress("အမှတ်စာရင်း & Holistic Sync လုပ်နေသည်...")
             var deltaMarksPushed = 0
-            val (pMarks, lMarks) = syncStudentMarksInternal(
-                client = client,
-                onBatchSynced = { delta ->
-                    deltaMarksPushed += delta
-                    onProgress("အမှတ်စာရင်း တင်ပို့ပြီး: $deltaMarksPushed ခု...")
+            coroutineScope {
+                val marksJob = async {
+                    syncStudentMarksInternal(
+                        client = client,
+                        onBatchSynced = { delta ->
+                            deltaMarksPushed += delta
+                            onProgress("အမှတ်စာရင်း တင်ပို့ပြီး: $deltaMarksPushed ခု...")
+                        }
+                    )
                 }
-            )
-            totalPushed += pMarks; totalPulled += lMarks
+                val resultsJob = async { syncAssessmentResultsInternal(client) }
+                val hResJob = async { syncHolisticResultsInternal(client) }
+                val sResJob = async { syncSgiResultsInternal(client) }
+                val commentsJob = async { syncTeacherCommentsInternal(client) }
+                val promoJob = async { syncPromotionHistoryInternal(client) }
+                listOf(marksJob, resultsJob, hResJob, sResJob, commentsJob, promoJob)
+                    .awaitAll()
+                    .forEach { (p, l) -> totalPushed += p; totalPulled += l }
+            }
 
-            // 17. Assessment Results
-            val (pResults, lResults) = syncAssessmentResultsInternal(client)
-            totalPushed += pResults; totalPulled += lResults
-
-            // 18. Holistic Categories
-            val (pHCategories, lHCategories) = syncHolisticCategoriesInternal(client)
-            totalPushed += pHCategories; totalPulled += lHCategories
-
-            // 19. Holistic Results
-            val (pHResults, lHResults) = syncHolisticResultsInternal(client)
-            totalPushed += pHResults; totalPulled += lHResults
-
-            // 20. SGI Categories
-            val (pSCategories, lSCategories) = syncSgiCategoriesInternal(client)
-            totalPushed += pSCategories; totalPulled += lSCategories
-
-            // 21. SGI Results
-            val (pSResults, lSResults) = syncSgiResultsInternal(client)
-            totalPushed += pSResults; totalPulled += lSResults
-
-            // 22. Teacher Comments
-            val (pComments, lComments) = syncTeacherCommentsInternal(client)
-            totalPushed += pComments; totalPulled += lComments
-
-            // 23. Promotion History
-            val (pPromotion, lPromotion) = syncPromotionHistoryInternal(client)
-            totalPushed += pPromotion; totalPulled += lPromotion
+            val pStudents = 0
+            val lStudents = 0
+            val pTeachers = 0
+            val lTeachers = 0
 
             if (!lastSyncErrorDetail.isNullOrBlank()) {
                 val errMsg = lastSyncErrorDetail!!
@@ -786,6 +854,9 @@ class SyncRepository(
                 details = "Sync failed: ${e.message}"
             )
             SyncResult.Error(e.message ?: "Unknown sync error", e)
+        } finally {
+            runCachedRemoteStudents = null
+            runCachedRemoteAssessments = null
         }
     }
 
@@ -873,6 +944,9 @@ class SyncRepository(
         } catch (e: Exception) {
             Log.e(TAG, "Error during targeted sync of table $tableName: ${e.message}", e)
             Pair(0, 0)
+        } finally {
+            runCachedRemoteStudents = null
+            runCachedRemoteAssessments = null
         }
     }
 
@@ -888,24 +962,17 @@ class SyncRepository(
             Log.w(TAG, "Could not fetch remote students before push: ${e.message}")
             emptyList()
         }
+        val localStudentMaps = buildCanonicalStudentMaps()
         val remoteByUuid = remoteStudentsList.associateBy { it.uuid }
         val remoteByCode = remoteStudentsList.filter { it.studentId.isNotBlank() }.associateBy { it.studentId }
 
         for (remote in remoteStudentsList) {
             if (remote.id != null) {
-                if (remote.uuid.isNotBlank()) {
-                    val local = studentDao.getStudentByUuid(remote.uuid)
-                    if (local != null) {
-                        localToRemoteStudentIdCache[local.id] = remote.id
-                        remoteToLocalStudentIdCache[remote.id] = local.id
-                    }
-                }
-                if (remote.studentId.isNotBlank()) {
-                    val local = studentDao.getStudentByCode(remote.studentId)
-                    if (local != null) {
-                        localToRemoteStudentIdCache[local.id] = remote.id
-                        remoteToLocalStudentIdCache[remote.id] = local.id
-                    }
+                val local = (if (remote.uuid.isNotBlank()) localStudentMaps.byUuid[remote.uuid] else null)
+                    ?: (if (remote.studentId.isNotBlank()) localStudentMaps.byCode[remote.studentId.trim().uppercase()] else null)
+                if (local != null) {
+                    localToRemoteStudentIdCache[local.id] = remote.id
+                    remoteToLocalStudentIdCache[remote.id] = local.id
                 }
             }
         }
@@ -1114,10 +1181,20 @@ class SyncRepository(
         }
 
         try {
-            val remoteStudents = fetchAllRemotePaged<StudentSupabaseDto>(client, "students", 1000L)
+            val remoteStudents = if (pushedCount == 0 && remoteStudentsList.isNotEmpty()) {
+                remoteStudentsList
+            } else {
+                fetchAllRemotePaged<StudentSupabaseDto>(client, "students", 1000L)
+            }
+            if (remoteStudents.isNotEmpty()) {
+                runCachedRemoteStudents = remoteStudents
+            }
+            val pullMaps = if (pushedCount == 0) localStudentMaps else buildCanonicalStudentMaps()
             for (remoteDto in remoteStudents) {
-                val localByUuid = if (remoteDto.uuid.isNotBlank()) studentDao.getStudentByUuid(remoteDto.uuid) else null
-                val localByCode = if (localByUuid == null && remoteDto.studentId.isNotBlank()) studentDao.getStudentByCode(remoteDto.studentId) else null
+                val localByUuid = if (remoteDto.uuid.isNotBlank()) pullMaps.byUuid[remoteDto.uuid] else null
+                val localByCode = if (localByUuid == null && remoteDto.studentId.isNotBlank()) {
+                    pullMaps.byCode[remoteDto.studentId.trim().uppercase()]
+                } else null
                 val existingLocal = localByUuid ?: localByCode
 
                 if (existingLocal != null) {
@@ -2355,23 +2432,23 @@ class SyncRepository(
         val dao = assessmentDao ?: return Pair(0, 0)
         var pushed = 0; var pulled = 0
 
-        val remoteMap = try {
+        val remoteList = try {
             fetchAllRemotePaged<AssessmentSupabaseDto>(client, "assessments", 1000L)
-                .associateBy { it.uuid }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            emptyMap()
+            emptyList()
         }
+        val remoteMap = remoteList.associateBy { it.uuid }
+        val preLocalAssessments = dao.getAllAssessmentsList()
+        val preLocalByUuid = preLocalAssessments.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
 
         for (remote in remoteMap.values) {
-            if (remote.id != null) {
-                if (remote.uuid.isNotBlank()) {
-                    val local = dao.getAssessmentByUuid(remote.uuid)
-                    if (local != null) {
-                        localToRemoteAssessmentIdCache[local.id] = remote.id
-                        remoteToLocalAssessmentIdCache[remote.id] = local.id
-                    }
+            if (remote.id != null && remote.uuid.isNotBlank()) {
+                val local = preLocalByUuid[remote.uuid]
+                if (local != null) {
+                    localToRemoteAssessmentIdCache[local.id] = remote.id
+                    remoteToLocalAssessmentIdCache[remote.id] = local.id
                 }
             }
         }
@@ -2413,8 +2490,15 @@ class SyncRepository(
         }
 
         try {
-            val remotes = fetchAllRemotePaged<AssessmentSupabaseDto>(client, "assessments", 1000L)
-            val allLocalAssessments = dao.getAllAssessmentsList()
+            val remotes = if (pushed == 0 && remoteList.isNotEmpty()) {
+                remoteList
+            } else {
+                fetchAllRemotePaged<AssessmentSupabaseDto>(client, "assessments", 1000L)
+            }
+            if (remotes.isNotEmpty()) {
+                runCachedRemoteAssessments = remotes
+            }
+            val allLocalAssessments = if (pushed == 0) preLocalAssessments else dao.getAllAssessmentsList()
             val localByUuidMap = allLocalAssessments.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }.toMutableMap()
 
             fun makeAssessmentKey(grade: String, month: String, year: String, title: String, subject: String, type: String): String {
@@ -2492,7 +2576,18 @@ class SyncRepository(
         var pushed = 0; var pulled = 0
 
         // Pre-fetch remote students and assessments once to eliminate hundreds of sequential network calls
-        val remoteStudentsList = fetchAllRemotePaged<StudentSupabaseDto>(client, "students", 1000L)
+        val (remoteStudentsList, remoteAssessmentsList) = coroutineScope {
+            val stDeferred = async { getOrFetchRemoteStudents(client) }
+            val asmDeferred = async { getOrFetchRemoteAssessments(client) }
+            Pair(stDeferred.await(), asmDeferred.await())
+        }
+        val localStudentMaps = buildCanonicalStudentMaps()
+        val localAssessmentsList = assessmentDao?.getAllAssessmentsList().orEmpty()
+        val localAssessmentById = localAssessmentsList.associateBy { it.id }
+        val localAssessmentByUuid = HashMap<String, AssessmentEntity>(localAssessmentsList.size * 2).apply {
+            localAssessmentsList.forEach { if (it.uuid.isNotBlank()) putIfAbsent(it.uuid, it) }
+        }
+
         val studentsFetchOk = remoteStudentsList.isNotEmpty()
         val remoteStudentById = remoteStudentsList.associateBy { it.id }
         val remoteStudentByUuid = remoteStudentsList.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
@@ -2501,9 +2596,9 @@ class SyncRepository(
         remoteStudentsList.forEach { remoteStudent ->
             if (remoteStudent.id != null) {
                 val localStudent = (if (remoteStudent.uuid.isNotBlank()) {
-                    studentDao.getStudentByUuid(remoteStudent.uuid)
+                    localStudentMaps.byUuid[remoteStudent.uuid]
                 } else null) ?: (if (remoteStudent.studentId.isNotBlank()) {
-                    studentDao.getStudentByCode(remoteStudent.studentId)
+                    localStudentMaps.byCode[remoteStudent.studentId.trim().uppercase()]
                 } else null)
 
                 if (localStudent != null) {
@@ -2513,16 +2608,13 @@ class SyncRepository(
             }
         }
 
-        val remoteAssessmentsList = fetchAllRemotePaged<AssessmentSupabaseDto>(client, "assessments", 1000L)
         val assessmentsFetchOk = remoteAssessmentsList.isNotEmpty()
         val remoteAssessmentById = remoteAssessmentsList.associateBy { it.id }
         val remoteAssessmentByUuid = remoteAssessmentsList.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
 
         remoteAssessmentsList.forEach { remoteAssessment ->
-            if (remoteAssessment.id != null) {
-                val localAssessment = if (remoteAssessment.uuid.isNotBlank()) {
-                    assessmentDao?.getAssessmentByUuid(remoteAssessment.uuid)
-                } else null
+            if (remoteAssessment.id != null && remoteAssessment.uuid.isNotBlank()) {
+                val localAssessment = localAssessmentByUuid[remoteAssessment.uuid]
                 if (localAssessment != null) {
                     localToRemoteAssessmentIdCache[localAssessment.id] = remoteAssessment.id
                     remoteToLocalAssessmentIdCache[remoteAssessment.id] = localAssessment.id
@@ -2538,7 +2630,7 @@ class SyncRepository(
         var lastSeenId = 0L
 
         while (true) {
-            val unsynced = dao.getStudentMarksForSyncAfter(afterId = lastSeenId, limit = 250)
+            val unsynced = dao.getStudentMarksForSyncAfter(afterId = lastSeenId, limit = 500)
             if (unsynced.isEmpty()) break
             lastSeenId = unsynced.last().id
 
@@ -2549,7 +2641,7 @@ class SyncRepository(
             for (item in unsynced) {
                 val hadBlankUuid = item.uuid.isBlank()
                 val assignedUuid = if (hadBlankUuid) UUID.randomUUID().toString() else item.uuid
-                val localStudent = studentDao.getStudentById(item.studentId)
+                val localStudent = localStudentMaps.byId[item.studentId] ?: studentDao.getStudentById(item.studentId)
                 if (localStudent == null) {
                     Log.w(TAG, "Skipping student_mark push: local studentId ${item.studentId} not found")
                     dao.markStudentMarkSynced(item.id, assignedUuid)
@@ -2578,7 +2670,7 @@ class SyncRepository(
                     continue
                 }
 
-                val localAssessment = assessmentDao?.getAssessmentByIdDirect(item.assessmentId)
+                val localAssessment = localAssessmentById[item.assessmentId] ?: assessmentDao?.getAssessmentByIdDirect(item.assessmentId)
                 val targetAssessmentId = if (localAssessment != null) {
                     localToRemoteAssessmentIdCache[localAssessment.id]
                         ?: (if (localAssessment.uuid.isNotBlank()) remoteAssessmentByUuid[localAssessment.uuid]?.id else null)
@@ -2682,49 +2774,65 @@ class SyncRepository(
             return Pair(pushed, 0)
         }
 
-        // PULL SIDE: High-Speed In-Memory Matching & Atomic Room Batch Insertion (Free-Tier Safe Delta Pull)
+        // PULL SIDE: High-Speed In-Memory Matching & Atomic Room Batch Insertion (Watermark Delta Pull)
         try {
             val currentLocalMarks = dao.getAllMarksSync()
-            val allRemoteMarks = if (currentLocalMarks.isEmpty()) {
-                // Initial load: pull all remote records
-                fetchAllRemotePaged<StudentMarkSupabaseDto>(client, "student_marks", 1000L)
+            val prefs = SyncManager.appContext?.getSharedPreferences("sync_watermarks", android.content.Context.MODE_PRIVATE)
+            val pullWatermarkMs = prefs?.getLong("marks_pull_watermark_v1467", 0L) ?: 0L
+            var pullSucceeded = false
+            val allRemoteMarks = if (currentLocalMarks.isEmpty() || pullWatermarkMs == 0L) {
+                try {
+                    fetchAllRemotePaged<StudentMarkSupabaseDto>(client, "student_marks", 1000L).also {
+                        pullSucceeded = true
+                    }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Full pull student_marks failed: ${e.message}")
+                    emptyList()
+                }
             } else {
-                // Delta pull: only pull records modified in the last 7 days with pagination
-                val latestLocalMillis = currentLocalMarks.maxOfOrNull { it.updatedAt } ?: 0L
-                val cutoffMillis = if (latestLocalMillis > 0L) {
-                    maxOf(0L, latestLocalMillis - (7L * 24L * 60L * 60L * 1000L))
-                } else 0L
+                // Incremental delta pull relative to last verified pull watermark (-24h buffer)
+                val cutoffMillis = maxOf(0L, pullWatermarkMs - (24L * 60L * 60L * 1000L))
                 val cutoffIso = millisToIso(cutoffMillis)
                 try {
-                    fetchRemoteUpdatedSincePaged<StudentMarkSupabaseDto>(client, "student_marks", cutoffIso, 1000L)
+                    fetchRemoteUpdatedSincePaged<StudentMarkSupabaseDto>(client, "student_marks", cutoffIso, 1000L).also {
+                        pullSucceeded = true
+                    }
                 } catch (filterEx: Exception) {
                     Log.w(TAG, "Delta pull student_marks failed: ${filterEx.message}, skipping pull to protect local data")
                     emptyList()
                 }
             }
 
+            if (pullSucceeded && allRemoteMarks.isEmpty()) {
+                prefs?.edit()?.putLong("marks_pull_watermark_v1467", System.currentTimeMillis())?.apply()
+                return Pair(pushed, 0)
+            }
             if (allRemoteMarks.isEmpty()) {
                 return Pair(pushed, 0)
             }
 
-            val allLocalStudents = studentDao.getAllStudentsList()
-            val studentByCode = allLocalStudents.filter { it.studentCode.isNotBlank() }
-                .associateBy { it.studentCode.trim().uppercase() }
-            val studentByUuid = allLocalStudents.filter { it.uuid.isNotBlank() }
-                .associateBy { it.uuid }
-            val studentById = allLocalStudents.associateBy { it.id }
+            // Use canonical student maps (putIfAbsent on id DESC matches StudentRepository & ReportRepository)
+            val studentByCode = localStudentMaps.byCode
+            val studentByUuid = localStudentMaps.byUuid
+            val studentById = localStudentMaps.byId
 
-            val allLocalAssessments = assessmentDao?.getAllAssessmentsList().orEmpty()
-            val assessmentById = allLocalAssessments.associateBy { it.id }
-            val assessmentByUuid = allLocalAssessments.filter { it.uuid.isNotBlank() }
-                .associateBy { it.uuid }
-            val assessmentByNaturalKey = allLocalAssessments.associateBy {
+            val assessmentById = localAssessmentById
+            val assessmentByUuid = localAssessmentByUuid
+            val assessmentByNaturalKey = localAssessmentsList.associateBy {
                 "${it.grade.trim().uppercase()}_${it.month.trim().uppercase()}_${it.academicYear.trim().uppercase()}_${it.assessmentName.trim().uppercase()}_${it.subjectName.trim().uppercase()}_${it.assessmentType.trim().uppercase()}"
             }
 
             val localMarkByUuid = currentLocalMarks.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
-            val localMarkByKey = currentLocalMarks.associateBy {
-                "${it.assessmentId}_${it.studentId}_${it.subjectName.trim().uppercase()}"
+            // Keep the best/non-null local mark per natural key (prefers non-deleted, non-null obtainedMarks)
+            val localMarkByKey = HashMap<String, StudentMarkEntity>(currentLocalMarks.size * 2)
+            for (lm in currentLocalMarks.sortedBy { it.updatedAt }) {
+                val k = "${lm.assessmentId}_${lm.studentId}_${lm.subjectName.trim().uppercase()}"
+                val prev = localMarkByKey[k]
+                if (prev == null || lm.updatedAt >= prev.updatedAt || (prev.obtainedMarks == null && lm.obtainedMarks != null)) {
+                    localMarkByKey[k] = lm
+                }
             }
 
             // Sort ascending by updatedAt so newest remote record always wins if duplicates exist on cloud
@@ -2784,6 +2892,10 @@ class SyncRepository(
                     if (existingLocal.isDirty) {
                         continue
                     }
+                    // Preserve local subject case if matching case-insensitively so SQLite unique index stays stable
+                    val stableSubject = if (existingLocal.subjectName.equals(resolvedSubject, ignoreCase = true)) {
+                        existingLocal.subjectName
+                    } else resolvedSubject
                     val remoteEntity = remoteDto.toEntity(
                         existingLocalId = existingLocal.id,
                         resolvedAssessmentId = localAssessment.id,
@@ -2791,7 +2903,7 @@ class SyncRepository(
                         studentCode = localStudent.studentCode,
                         studentName = localStudent.name,
                         rollNo = localStudent.rollNumber,
-                        subjectName = resolvedSubject,
+                        subjectName = stableSubject,
                         maxMarks = if (existingLocal.maxMarks > 0) existingLocal.maxMarks else resolvedMaxMarks,
                         passMark = existingLocal.passMark,
                         distinctionMark = existingLocal.distinctionMark,
@@ -2803,7 +2915,18 @@ class SyncRepository(
                         continue
                     }
 
-                    if (remoteEntity.updatedAt > existingLocal.updatedAt || existingLocal.uuid != remoteEntity.uuid) {
+                    // Protect valid local marks: NEVER overwrite a newer local mark with an older remote record
+                    // solely because UUIDs differ, and never wipe a non-null mark with an absent/null remote placeholder unless genuinely newer!
+                    val isNewerRemote = remoteEntity.updatedAt > existingLocal.updatedAt
+                    val wouldWipeNonNullWithAbsent = existingLocal.obtainedMarks != null &&
+                        remoteEntity.obtainedMarks == null &&
+                        !remoteDto.isDeleted &&
+                        remoteEntity.updatedAt <= existingLocal.updatedAt + 5_000L
+                    val fillsBlankLocal = existingLocal.obtainedMarks == null &&
+                        remoteEntity.obtainedMarks != null &&
+                        !remoteDto.isDeleted
+
+                    if ((isNewerRemote && !wouldWipeNonNullWithAbsent) || fillsBlankLocal) {
                         dedupPulledMap[markKey] = remoteEntity
                     }
                 } else {
@@ -2830,6 +2953,11 @@ class SyncRepository(
             if (pulledEntities.isNotEmpty()) {
                 dao.insertOrUpdateMarks(pulledEntities)
                 pulled += pulledEntities.size
+            }
+            if (pullSucceeded) {
+                val maxRemoteMs = allRemoteMarks.maxOfOrNull { parseIsoToMillis(it.updatedAt) } ?: 0L
+                val nextWatermark = maxOf(System.currentTimeMillis(), maxRemoteMs)
+                prefs?.edit()?.putLong("marks_pull_watermark_v1467", nextWatermark)?.apply()
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -3674,8 +3802,9 @@ class SyncRepository(
         }
         var pushed = 0; var pulled = 0
 
-        // Pre-fetch remote students list once to eliminate sequential network calls
-        val remoteStudentsList = fetchAllRemotePaged<StudentSupabaseDto>(client, "students", 1000L)
+        // Pre-fetch remote students once (reusing run cache when available) & canonical local student maps
+        val remoteStudentsList = getOrFetchRemoteStudents(client)
+        val localStudentMaps = buildCanonicalStudentMaps()
         val studentsFetchOk = remoteStudentsList.isNotEmpty()
         val remoteStudentById = remoteStudentsList.associateBy { it.id }
         val remoteStudentByUuid = remoteStudentsList.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
@@ -3684,9 +3813,9 @@ class SyncRepository(
         remoteStudentsList.forEach { remoteStudent ->
             if (remoteStudent.id != null) {
                 val localStudent = (if (remoteStudent.uuid.isNotBlank()) {
-                    studentDao.getStudentByUuid(remoteStudent.uuid)
+                    localStudentMaps.byUuid[remoteStudent.uuid]
                 } else null) ?: (if (remoteStudent.studentId.isNotBlank()) {
-                    studentDao.getStudentByCode(remoteStudent.studentId)
+                    localStudentMaps.byCode[remoteStudent.studentId.trim().uppercase()]
                 } else null)
 
                 if (localStudent != null) {
@@ -3703,7 +3832,7 @@ class SyncRepository(
         var lastSeenId = 0L
 
         while (true) {
-            val unsynced = dao.getAttendanceRecordsForSyncAfter(afterId = lastSeenId, limit = 250)
+            val unsynced = dao.getAttendanceRecordsForSyncAfter(afterId = lastSeenId, limit = 500)
             if (unsynced.isEmpty()) break
             lastSeenId = unsynced.last().id
 
@@ -3717,7 +3846,7 @@ class SyncRepository(
                 val hadBlankUuid = item.uuid.isBlank()
                 val assignedUuid = if (hadBlankUuid) UUID.randomUUID().toString() else item.uuid
 
-                val localStudent = studentDao.getStudentById(item.studentId)
+                val localStudent = localStudentMaps.byId[item.studentId] ?: studentDao.getStudentById(item.studentId)
                 if (localStudent == null) {
                     if (item.isDeleted) {
                         missingStudentRecordIds.add(item.id)
@@ -3897,12 +4026,9 @@ class SyncRepository(
                 return Pair(pushed, 0)
             }
 
-            val allLocalStudents = studentDao.getAllStudentsList()
-            val studentByCode = allLocalStudents.filter { it.studentCode.isNotBlank() }
-                .associateBy { it.studentCode.trim().uppercase() }
-            val studentByUuid = allLocalStudents.filter { it.uuid.isNotBlank() }
-                .associateBy { it.uuid }
-            val studentById = allLocalStudents.associateBy { it.id }
+            val studentByCode = localStudentMaps.byCode
+            val studentByUuid = localStudentMaps.byUuid
+            val studentById = localStudentMaps.byId
 
             val localByUuid = allLocalAttendance.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
             val localByNaturalKey = allLocalAttendance.associateBy {
@@ -4591,6 +4717,9 @@ class SyncRepository(
                 identifier = identifier,
                 message = "Offline or network error (${e.message}). Saved locally in Room SQLite database and queued for sync."
             )
+        } finally {
+            runCachedRemoteStudents = null
+            runCachedRemoteAssessments = null
         }
     }
 
@@ -4618,6 +4747,9 @@ class SyncRepository(
         } catch (e: Exception) {
             Log.w(TAG, "Error syncing outbox entry ${entry.id}: ${e.message}")
             false
+        } finally {
+            runCachedRemoteStudents = null
+            runCachedRemoteAssessments = null
         }
     }
 }
