@@ -174,7 +174,8 @@ object ReportGeneratorEngine {
                 gradeName = student.gradeName,
                 selectedMonthOrPeriod = selectedMonth,
                 allAssessments = allAssessments,
-                studentMarks = studentMarks
+                studentMarks = studentMarks,
+                allStudents = allStudents
             )
         } else null
 
@@ -185,7 +186,8 @@ object ReportGeneratorEngine {
             studentMarks = effectiveMarks,
             academicYear = academicYear,
             allStudents = allStudents,
-            studentClass = student.className
+            studentClass = student.className,
+            studentStream = student.stream
         )
 
         // 8. Return Clean Generated Data Package
