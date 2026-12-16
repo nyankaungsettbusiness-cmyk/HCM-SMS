@@ -14,9 +14,7 @@ class StudentRepository(
 ) {
 
     val allStudents: Flow<List<StudentEntity>> = studentDao.getAllStudents().map { list ->
-        val deduped = list.distinctBy {
-            if (it.studentCode.isNotBlank()) it.studentCode else "${it.name}_${it.gradeName}_${it.className}_${it.id}"
-        }
+        val deduped = deduplicateCanonicalStudents(list)
         applyAutoRollNumbers(deduped)
     }
 
@@ -70,6 +68,23 @@ class StudentRepository(
 
     companion object {
         private val CODE_DIGITS_REGEX = Regex("\\d+")
+
+        /**
+         * Deduplicates true duplicate local/remote rows of the SAME student while NEVER
+         * collapsing two different students who happened to receive the same studentCode.
+         */
+        fun deduplicateCanonicalStudents(students: List<StudentEntity>): List<StudentEntity> {
+            return students.distinctBy { s ->
+                val normCode = s.studentCode.trim().uppercase()
+                val normName = s.name.trim().lowercase()
+                val normGrade = s.gradeName.trim().uppercase()
+                when {
+                    normCode.isNotBlank() -> "$normCode|$normName|$normGrade"
+                    s.uuid.isNotBlank() -> "UUID:${s.uuid}"
+                    else -> "NAME:$normName|$normGrade|${s.className.trim().uppercase()}|${s.id}"
+                }
+            }
+        }
 
         private fun studentCodeSortKey(code: String): Pair<String, Long> {
             val trimmed = code.trim().uppercase()

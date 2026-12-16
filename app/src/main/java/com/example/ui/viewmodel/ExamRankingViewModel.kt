@@ -166,15 +166,14 @@ class ExamRankingViewModel(
             normalizeGradeKey(std.gradeName) == targetGradeKey
         }
         val siblingIdsByKey = allGradeRows.groupBy { std ->
-            if (std.studentCode.isNotBlank()) std.studentCode.trim().uppercase()
-            else "${std.name}_${std.gradeName}_${std.className}_${std.id}"
+            val code = std.studentCode.trim().uppercase()
+            val name = std.name.trim().lowercase()
+            if (code.isNotBlank()) "$code|$name"
+            else "${name}_${std.gradeName}_${std.className}_${std.id}"
         }.mapValues { (_, list) -> list.map { it.id }.toSet() }
 
-        val gradeStudents = allGradeRows
-            .distinctBy { std ->
-                if (std.studentCode.isNotBlank()) std.studentCode.trim().uppercase()
-                else "${std.name}_${std.gradeName}_${std.className}_${std.id}"
-            }
+        val gradeStudents = com.example.data.repository.StudentRepository
+            .deduplicateCanonicalStudents(allGradeRows)
             .sortedBy { it.rollNumber }
 
         val rawAsmMarks = allMarks.filter { it.assessmentId == currentAsm.id }
@@ -212,10 +211,12 @@ class ExamRankingViewModel(
 
         val items = gradeStudents.map { student ->
             val stuCodeKey = if (student.studentCode.isNotBlank()) student.studentCode.trim().uppercase() else null
-            val siblingIds = if (stuCodeKey != null) (siblingIdsByKey[stuCodeKey] ?: setOf(student.id)) else setOf(student.id)
+            val stuGroupKey = if (stuCodeKey != null) "${stuCodeKey}|${student.name.trim().lowercase()}" else "${student.name.trim().lowercase()}_${student.gradeName}_${student.className}_${student.id}"
+            val siblingIds = siblingIdsByKey[stuGroupKey] ?: setOf(student.id)
             val studentMarks = asmMarks.filter { m ->
                 m.studentId in siblingIds ||
-                    (stuCodeKey != null && m.studentCode.trim().uppercase() == stuCodeKey)
+                    (stuCodeKey != null && m.studentCode.trim().uppercase() == stuCodeKey &&
+                        (m.studentName.isBlank() || m.studentName.trim().equals(student.name.trim(), ignoreCase = true)))
             }
             val marksMap = studentMarks
                 .sortedWith(compareBy<StudentMarkEntity>({ it.obtainedMarks != null }, { it.updatedAt }))

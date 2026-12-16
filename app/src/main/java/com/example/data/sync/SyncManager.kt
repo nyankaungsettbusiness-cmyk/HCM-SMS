@@ -355,6 +355,7 @@ object SyncManager {
         }
         val db = AppDatabase.getInstance(context)
         val outboxDao = db.syncOutboxDao()
+        outboxDao.purgeExhaustedFailed()
         outboxDao.resetFailedToPending()
         val pendingEntries = outboxDao.getPendingOutbox(limit = 50)
         if (pendingEntries.isEmpty()) return 0
@@ -524,6 +525,7 @@ object SyncManager {
             try {
                 Log.i(TAG, "⚡ Executing Targeted Single-Table Delta Sync for '$cleanTable'...")
                 val db = AppDatabase.getInstance(ctx)
+                db.syncOutboxDao().purgeExhaustedFailed()
                 val repository = SyncRepository(db)
 
                 val singleTimeoutMs = if (cleanTable in setOf(
@@ -671,6 +673,7 @@ object SyncManager {
             _syncProgressText.value = "Pending စာရင်းများ စစ်ဆေးနေပါသည်..."
             try {
                 val db = AppDatabase.getInstance(ctx)
+                db.syncOutboxDao().purgeExhaustedFailed()
                 val repository = SyncRepository(db)
                 val outboxInit = db.syncOutboxDao().getPendingCount()
                 val initBreakdown = repository.getPendingSyncBreakdown(outboxInit)
@@ -744,6 +747,7 @@ object SyncManager {
             _syncProgressText.value = "Master Cloud Push ပြင်ဆင်နေပါသည်..."
             try {
                 val db = AppDatabase.getInstance(ctx)
+                db.syncOutboxDao().purgeExhaustedFailed()
                 val repository = SyncRepository(db)
                 val result = kotlinx.coroutines.withTimeoutOrNull(600_000L) {
                     repository.uploadAllLocalDataAsMaster { msg ->
@@ -793,6 +797,7 @@ object SyncManager {
         coroutineScope.launch {
             try {
                 val db = AppDatabase.getInstance(ctx)
+                db.syncOutboxDao().purgeExhaustedFailed()
                 val repository = SyncRepository(db)
                 repository.clearAllDirtyFlags(db)
                 _pendingChangesCount.value = 0

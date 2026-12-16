@@ -1146,7 +1146,10 @@ object DynamicExaminationEngine {
                 markedAssessmentIds.contains(asm.id) -> true
                 else -> false
             }
-            val matchesYear = asm.academicYear.isBlank() || academicYear.isBlank() || asm.academicYear.equals(academicYear, ignoreCase = true)
+            val matchesYear = asm.academicYear.isBlank() ||
+                    academicYear.isBlank() ||
+                    asm.academicYear.equals(academicYear, ignoreCase = true) ||
+                    (academicYear == "2026-2027" && asm.academicYear == "2025-2026")
             matchesGrade && matchesYear
         }
 

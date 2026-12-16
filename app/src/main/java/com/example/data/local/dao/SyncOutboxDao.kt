@@ -11,14 +11,17 @@ interface SyncOutboxDao {
     @Query("SELECT * FROM sync_outbox WHERE (status = 'PENDING' OR (status = 'FAILED' AND retryCount < 5)) ORDER BY createdAt ASC LIMIT :limit")
     suspend fun getPendingOutbox(limit: Int = 100): List<SyncOutboxEntity>
 
-    @Query("SELECT COUNT(*) FROM sync_outbox WHERE status IN ('PENDING', 'SYNCING', 'FAILED')")
+    @Query("SELECT COUNT(*) FROM sync_outbox WHERE status IN ('PENDING', 'SYNCING') OR (status = 'FAILED' AND retryCount < 5)")
     suspend fun getPendingCount(): Int
 
-    @Query("SELECT COUNT(*) FROM sync_outbox WHERE status IN ('PENDING', 'SYNCING', 'FAILED')")
+    @Query("SELECT COUNT(*) FROM sync_outbox WHERE status IN ('PENDING', 'SYNCING') OR (status = 'FAILED' AND retryCount < 5)")
     fun observePendingCount(): Flow<Int>
 
-    @Query("UPDATE sync_outbox SET status = 'PENDING', retryCount = 0 WHERE status = 'FAILED'")
+    @Query("UPDATE sync_outbox SET status = 'PENDING', retryCount = 0 WHERE status IN ('FAILED', 'SYNCING')")
     suspend fun resetFailedToPending()
+
+    @Query("DELETE FROM sync_outbox WHERE status = 'FAILED' AND retryCount >= 5")
+    suspend fun purgeExhaustedFailed()
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun enqueue(entry: SyncOutboxEntity): Long

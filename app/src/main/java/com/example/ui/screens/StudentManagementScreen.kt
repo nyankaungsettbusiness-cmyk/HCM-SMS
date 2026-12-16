@@ -344,11 +344,13 @@ fun StudentManagementScreen(
 
     // Add / Edit Student Dialog
     if (showAddEditDialog) {
+        val existingCodes = remember(students) { students.map { it.studentCode.trim().uppercase() }.toSet() }
         AddEditStudentDialog(
             student = studentToEdit,
             academicYear = academicYear,
             grades = gradeNames.filter { it != "All" },
             classes = listOf("A", "B", "C", "D"),
+            existingStudentCodes = existingCodes,
             onDismiss = { showAddEditDialog = false },
             onSave = { updatedStudent ->
                 onSaveStudent(updatedStudent)
@@ -898,12 +900,26 @@ fun AddEditStudentDialog(
     academicYear: String = "2026-2027",
     grades: List<String>,
     classes: List<String>,
+    existingStudentCodes: Set<String> = emptySet(),
     onDismiss: () -> Unit,
     onSave: (StudentEntity) -> Unit
 ) {
     val context = LocalContext.current
     val yearPrefix = academicYear.substringBefore('-').ifBlank { "2026" }
-    var studentCode by remember(student) { mutableStateOf(student?.studentCode ?: "HCM-$yearPrefix-${(100..999).random()}") }
+    val generatedCode = remember(student, yearPrefix, existingStudentCodes) {
+        if (student != null) {
+            student.studentCode
+        } else {
+            var candidate = "HCM-$yearPrefix-${(1000..9999).random()}"
+            var attempts = 0
+            while (candidate.uppercase() in existingStudentCodes && attempts < 200) {
+                candidate = "HCM-$yearPrefix-${(1000..9999).random()}"
+                attempts++
+            }
+            candidate
+        }
+    }
+    var studentCode by remember(student) { mutableStateOf(generatedCode) }
     var name by remember(student) { mutableStateOf(student?.name ?: "") }
     var gender by remember(student) { mutableStateOf(student?.gender ?: "Male") }
     var gradeName by remember(student) { mutableStateOf(student?.gradeName ?: (grades.firstOrNull() ?: "G1")) }

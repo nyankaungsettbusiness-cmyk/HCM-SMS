@@ -85,22 +85,29 @@ class SyncRepository(
     private data class LocalStudentMaps(
         val byId: Map<Long, StudentEntity>,
         val byUuid: Map<String, StudentEntity>,
-        val byCode: Map<String, StudentEntity>
+        val byCode: Map<String, StudentEntity>,
+        val byCodeAndName: Map<String, StudentEntity>
     )
 
     private suspend fun buildCanonicalStudentMaps(): LocalStudentMaps {
         // studentDao.getAllStudentsList() is ordered id DESC -> putIfAbsent picks the exact same
-        // canonical newest row per studentCode/uuid as StudentRepository.allStudents & ReportRepository.allStudents!
+        // canonical newest row per studentCode+name/uuid as StudentRepository.allStudents & ReportRepository.allStudents!
         val all = studentDao.getAllStudentsList()
         val byId = HashMap<Long, StudentEntity>(all.size * 2)
         val byUuid = HashMap<String, StudentEntity>(all.size * 2)
         val byCode = HashMap<String, StudentEntity>(all.size * 2)
+        val byCodeAndName = HashMap<String, StudentEntity>(all.size * 2)
         for (st in all) {
             byId[st.id] = st
             if (st.uuid.isNotBlank()) byUuid.putIfAbsent(st.uuid, st)
-            if (st.studentCode.isNotBlank()) byCode.putIfAbsent(st.studentCode.trim().uppercase(), st)
+            val normCode = st.studentCode.trim().uppercase()
+            if (normCode.isNotBlank()) {
+                byCode.putIfAbsent(normCode, st)
+                val normName = st.name.trim().lowercase()
+                byCodeAndName.putIfAbsent("$normCode|$normName", st)
+            }
         }
-        return LocalStudentMaps(byId, byUuid, byCode)
+        return LocalStudentMaps(byId, byUuid, byCode, byCodeAndName)
     }
 
     private suspend fun getOrFetchRemoteStudents(
@@ -967,7 +974,9 @@ class SyncRepository(
             val assignedUuid = student.uuid.ifBlank { UUID.randomUUID().toString() }
             val updatedStudent = if (student.uuid.isBlank()) student.copy(uuid = assignedUuid) else student
             val existingRemote = remoteByUuid[assignedUuid]
-                ?: remoteByCode[updatedStudent.studentCode]
+                ?: remoteByCode[updatedStudent.studentCode]?.takeIf {
+                    it.name.isBlank() || it.name.trim().equals(updatedStudent.name.trim(), ignoreCase = true)
+                }
 
             if (existingRemote?.id != null) {
                 localToRemoteStudentIdCache[updatedStudent.id] = existingRemote.id
@@ -1161,6 +1170,9 @@ class SyncRepository(
                     pushedCount++
                 } else {
                     Log.e(TAG, "All push methods failed for student ${student.studentCode}")
+                    if (lastSyncErrorDetail.isNullOrBlank()) {
+                        lastSyncErrorDetail = "ကျောင်းသား '${updatedStudent.name}' (${updatedStudent.studentCode}) Cloud သို့ ပို့မရပါ"
+                    }
                 }
             }
         }
@@ -1175,12 +1187,34 @@ class SyncRepository(
                 runCachedRemoteStudents = remoteStudents
             }
             val pullMaps = if (pushedCount == 0) localStudentMaps else buildCanonicalStudentMaps()
+            val allIncludingDeleted = studentDao.getAllStudentsIncludingDeleted()
+            val deletedByUuid = HashMap<String, StudentEntity>()
+            val deletedByCodeAndName = HashMap<String, StudentEntity>()
+            for (st in allIncludingDeleted) {
+                if (st.isDeleted) {
+                    if (st.uuid.isNotBlank()) deletedByUuid.putIfAbsent(st.uuid, st)
+                    val nc = st.studentCode.trim().uppercase()
+                    if (nc.isNotBlank()) deletedByCodeAndName.putIfAbsent("$nc|${st.name.trim().lowercase()}", st)
+                }
+            }
+
             for (remoteDto in remoteStudents) {
+                val rCode = remoteDto.studentId.trim().uppercase()
+                val rName = remoteDto.name.trim().lowercase()
                 val localByUuid = if (remoteDto.uuid.isNotBlank()) pullMaps.byUuid[remoteDto.uuid] else null
-                val localByCode = if (localByUuid == null && remoteDto.studentId.isNotBlank()) {
-                    pullMaps.byCode[remoteDto.studentId.trim().uppercase()]
+                val localByCodeAndName = if (localByUuid == null && rCode.isNotBlank() && rName.isNotBlank()) {
+                    pullMaps.byCodeAndName["$rCode|$rName"]
                 } else null
-                val existingLocal = localByUuid ?: localByCode
+                val localByCodeOnly = if (localByUuid == null && localByCodeAndName == null && rCode.isNotBlank()) {
+                    pullMaps.byCode[rCode]?.takeIf {
+                        rName.isBlank() || it.name.trim().equals(remoteDto.name.trim(), ignoreCase = true)
+                    }
+                } else null
+                val localDeletedMatch = if (localByUuid == null && localByCodeAndName == null && localByCodeOnly == null) {
+                    (if (remoteDto.uuid.isNotBlank()) deletedByUuid[remoteDto.uuid] else null)
+                        ?: (if (rCode.isNotBlank() && rName.isNotBlank()) deletedByCodeAndName["$rCode|$rName"] else null)
+                } else null
+                val existingLocal = localByUuid ?: localByCodeAndName ?: localByCodeOnly ?: localDeletedMatch
 
                 if (existingLocal != null) {
                     if (remoteDto.id != null) {
@@ -1192,20 +1226,32 @@ class SyncRepository(
                         existingRollNumber = existingLocal.rollNumber,
                         existingLocal = existingLocal
                     )
-                    
-                    // DELETION TOMBSTONE PROTECTION:
-                    // If local record is deleted and remote is NOT deleted, do not allow pull to resurrect the item
-                    if (existingLocal.isDeleted || remoteDto.isDeleted) {
-                        try {
-                            if (remoteDto.id != null) {
-                                client.from("students").delete { filter { eq("id", remoteDto.id) } }
-                            } else if (remoteDto.uuid.isNotBlank()) {
-                                client.from("students").delete { filter { eq("uuid", remoteDto.uuid) } }
-                            }
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Failed to purge deleted student from Supabase: ${e.message}")
+
+                    if (remoteDto.isDeleted) {
+                        if (!existingLocal.isDeleted && !existingLocal.isDirty) {
+                            studentDao.updateStudent(remoteEntity.copy(isDeleted = true, isDirty = false))
                         }
                         continue
+                    }
+
+                    // Restore active Cloud student if local soft-delete is old/already synced (fixes missing student on entry phone!)
+                    if (existingLocal.isDeleted) {
+                        if (existingLocal.isDirty && existingLocal.updatedAt >= remoteEntity.updatedAt) {
+                            try {
+                                if (remoteDto.id != null) {
+                                    client.from("students").delete { filter { eq("id", remoteDto.id) } }
+                                } else if (remoteDto.uuid.isNotBlank()) {
+                                    client.from("students").delete { filter { eq("uuid", remoteDto.uuid) } }
+                                }
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Failed to purge deleted student from Supabase: ${e.message}")
+                            }
+                            continue
+                        } else {
+                            studentDao.updateStudent(remoteEntity.copy(isDeleted = false, isDirty = false))
+                            pulledCount++
+                            continue
+                        }
                     }
 
                     if (!existingLocal.isDirty || remoteEntity.updatedAt > existingLocal.updatedAt) {
@@ -1245,6 +1291,14 @@ class SyncRepository(
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Auto roll-number assignment post-sync skipped: ${e.message}")
+        }
+
+        if (pulledCount > 0) {
+            SyncManager.appContext
+                ?.getSharedPreferences("sync_watermarks", android.content.Context.MODE_PRIVATE)
+                ?.edit()
+                ?.putLong("marks_pull_watermark_v1469", 0L)
+                ?.apply()
         }
 
         return Pair(pushedCount, pulledCount)
@@ -1420,6 +1474,14 @@ class SyncRepository(
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to pull remote teachers: ${e.message}")
+        }
+
+        if (pulledCount > 0) {
+            SyncManager.appContext
+                ?.getSharedPreferences("sync_watermarks", android.content.Context.MODE_PRIVATE)
+                ?.edit()
+                ?.putLong("marks_pull_watermark_v1469", 0L)
+                ?.apply()
         }
 
         return Pair(pushedCount, pulledCount)
@@ -2656,13 +2718,14 @@ class SyncRepository(
                 }
 
                 val localAssessment = localAssessmentById[item.assessmentId] ?: assessmentDao?.getAssessmentByIdDirect(item.assessmentId)
-                val targetAssessmentId = if (localAssessment != null) {
-                    localToRemoteAssessmentIdCache[localAssessment.id]
-                        ?: (if (localAssessment.uuid.isNotBlank()) remoteAssessmentByUuid[localAssessment.uuid]?.id else null)
-                        ?: ensureRemoteAssessmentIdOrNull(client, localAssessment)
-                } else {
-                    null
+                if (localAssessment == null) {
+                    Log.w(TAG, "Skipping orphan student_mark push (id=${item.id}): assessmentId ${item.assessmentId} not found locally")
+                    dao.markStudentMarkSynced(item.id, assignedUuid)
+                    continue
                 }
+                val targetAssessmentId = localToRemoteAssessmentIdCache[localAssessment.id]
+                    ?: (if (localAssessment.uuid.isNotBlank()) remoteAssessmentByUuid[localAssessment.uuid]?.id else null)
+                    ?: ensureRemoteAssessmentIdOrNull(client, localAssessment)
 
                 if (targetAssessmentId == null) {
                     Log.w(TAG, "Deferring student_mark push (id=${item.id}): could not resolve remote assessment ID for ${item.assessmentId}")
@@ -2763,7 +2826,7 @@ class SyncRepository(
         try {
             val currentLocalMarks = dao.getAllMarksSync()
             val prefs = SyncManager.appContext?.getSharedPreferences("sync_watermarks", android.content.Context.MODE_PRIVATE)
-            val pullWatermarkMs = prefs?.getLong("marks_pull_watermark_v1467", 0L) ?: 0L
+            val pullWatermarkMs = prefs?.getLong("marks_pull_watermark_v1469", 0L) ?: 0L
             var pullSucceeded = false
             val allRemoteMarks = if (currentLocalMarks.isEmpty() || pullWatermarkMs == 0L) {
                 try {
@@ -2791,7 +2854,7 @@ class SyncRepository(
             }
 
             if (pullSucceeded && allRemoteMarks.isEmpty()) {
-                prefs?.edit()?.putLong("marks_pull_watermark_v1467", System.currentTimeMillis())?.apply()
+                prefs?.edit()?.putLong("marks_pull_watermark_v1469", System.currentTimeMillis())?.apply()
                 return Pair(pushed, 0)
             }
             if (allRemoteMarks.isEmpty()) {
@@ -2823,19 +2886,21 @@ class SyncRepository(
             // Sort ascending by updatedAt so newest remote record always wins if duplicates exist on cloud
             val sortedRemoteMarks = allRemoteMarks.sortedBy { parseIsoToMillis(it.updatedAt) }
             val dedupPulledMap = LinkedHashMap<String, StudentMarkEntity>()
+            var skippedUnmatchedStudents = 0
 
             for (remoteDto in sortedRemoteMarks) {
-                // 1. Resolve Local Student directly by student_code, remoteToLocal cache, or remoteStudent mapping (never use mark's UUID as student UUID!)
+                // 1. Resolve Local Student prioritizing exact UUID / remoteId cache / code+name before bare studentCode
                 val remoteStu = remoteStudentById[remoteDto.studentId]
-                val localStudent = (if (!remoteDto.studentCode.isNullOrBlank()) studentByCode[remoteDto.studentCode.trim().uppercase()] else null)
+                val rCode = (remoteDto.studentCode ?: remoteStu?.studentId ?: "").trim().uppercase()
+                val rName = (remoteDto.studentName ?: remoteStu?.name ?: "").trim().lowercase()
+                val localStudent = (remoteStu?.uuid?.takeIf { it.isNotBlank() }?.let { studentByUuid[it] })
                     ?: (remoteToLocalStudentIdCache[remoteDto.studentId]?.let { studentById[it] })
-                    ?: (remoteStu?.let { rStu ->
-                        (if (rStu.uuid.isNotBlank()) studentByUuid[rStu.uuid] else null)
-                            ?: (if (rStu.studentId.isNotBlank()) studentByCode[rStu.studentId.trim().uppercase()] else null)
-                    })
+                    ?: (if (rCode.isNotBlank() && rName.isNotBlank()) localStudentMaps.byCodeAndName["$rCode|$rName"] else null)
+                    ?: (if (rCode.isNotBlank()) studentByCode[rCode] else null)
                     ?: (if (!studentsFetchOk) studentById[remoteDto.studentId] else null)
 
                 if (localStudent == null) {
+                    skippedUnmatchedStudents++
                     Log.w(TAG, "Skipping remote student_mark (uuid=${remoteDto.uuid}): student '${remoteDto.studentCode}' not found locally")
                     continue
                 }
@@ -2939,10 +3004,10 @@ class SyncRepository(
                 dao.insertOrUpdateMarks(pulledEntities)
                 pulled += pulledEntities.size
             }
-            if (pullSucceeded) {
+            if (pullSucceeded && skippedUnmatchedStudents == 0) {
                 val maxRemoteMs = allRemoteMarks.maxOfOrNull { parseIsoToMillis(it.updatedAt) } ?: 0L
                 val nextWatermark = maxOf(System.currentTimeMillis(), maxRemoteMs)
-                prefs?.edit()?.putLong("marks_pull_watermark_v1467", nextWatermark)?.apply()
+                prefs?.edit()?.putLong("marks_pull_watermark_v1469", nextWatermark)?.apply()
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e

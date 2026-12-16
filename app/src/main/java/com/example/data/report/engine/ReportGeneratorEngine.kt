@@ -37,9 +37,11 @@ object ReportGeneratorEngine {
 
         // Normalize orphan marks linked to another local studentId with the same studentCode
         val studentCodeNorm = student.studentCode.trim().uppercase()
+        val studentNameNorm = student.name.trim()
         val effectiveMarks = if (studentCodeNorm.isNotBlank()) {
             studentMarks.map { m ->
-                if (m.studentCode.trim().uppercase() == studentCodeNorm && m.studentId != student.id) {
+                val sameStudentName = m.studentName.isBlank() || m.studentName.trim().equals(studentNameNorm, ignoreCase = true)
+                if (m.studentCode.trim().uppercase() == studentCodeNorm && sameStudentName && m.studentId != student.id) {
                     m.copy(studentId = student.id)
                 } else m
             }

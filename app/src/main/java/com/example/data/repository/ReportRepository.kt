@@ -32,9 +32,7 @@ class ReportRepository(
     private val academicYearDao: AcademicYearDao? = null
 ) {
     val allStudents: Flow<List<StudentEntity>> = studentDao.getAllStudents().map { list ->
-        val deduped = list.distinctBy {
-            if (it.studentCode.isNotBlank()) it.studentCode else "${it.name}_${it.gradeName}_${it.className}_${it.id}"
-        }
+        val deduped = StudentRepository.deduplicateCanonicalStudents(list)
         StudentRepository.applyAutoRollNumbers(deduped)
     }
     val allAcademicHistories: Flow<List<StudentAcademicHistoryEntity>> = academicYearDao?.getAllStudentAcademicHistories()

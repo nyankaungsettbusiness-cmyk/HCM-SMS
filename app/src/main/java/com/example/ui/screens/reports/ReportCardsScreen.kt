@@ -258,7 +258,7 @@ private fun ReportCardsScreenContent(
             val targetKey = com.example.ui.viewmodel.ExamRankingViewModel.normalizeGradeKey(selectedGradeFilter)
             students.filter { com.example.ui.viewmodel.ExamRankingViewModel.normalizeGradeKey(it.gradeName) == targetKey }
         }
-        list.distinctBy { if (it.studentCode.isNotBlank()) it.studentCode else "${it.name}_${it.gradeName}_${it.className}_${it.id}" }
+        com.example.data.repository.StudentRepository.deduplicateCanonicalStudents(list)
     }
 
     LaunchedEffect(filteredStudents, selectedStudent) {
