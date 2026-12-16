@@ -398,22 +398,26 @@ class ExamRankingViewModel(
 
     companion object {
         fun normalizeGradeKey(grade: String): String {
-            val clean = grade.trim().uppercase()
+            // Strip all Unicode whitespace, format/zero-width chars (\p{Z}, \p{Cf}), hyphens and underscores
+            val clean = grade
+                .replace(Regex("[\\p{Z}\\p{Cf}\\s\\-_]+"), "")
+                .uppercase()
                 .replace("GRADE", "")
                 .replace("CLASS", "")
                 .replace("YEAR", "")
                 .replace("PRIMARY", "P")
-                .replace(" ", "")
-                .replace("-", "")
-                .replace("_", "")
             return when {
                 clean == "KG" || clean == "KINDERGARTEN" || clean == "PRESCHOOL" -> "KG"
                 clean.startsWith("G") -> {
-                    val n = clean.removePrefix("G").toIntOrNull()
+                    val digits = clean.removePrefix("G")
+                    val n = digits.toIntOrNull()
+                        ?: Regex("^(\\d+)").find(digits)?.groupValues?.getOrNull(1)?.toIntOrNull()
                     if (n != null) "G$n" else clean
                 }
                 clean.startsWith("P") -> {
-                    val n = clean.removePrefix("P").toIntOrNull()
+                    val digits = clean.removePrefix("P")
+                    val n = digits.toIntOrNull()
+                        ?: Regex("^(\\d+)").find(digits)?.groupValues?.getOrNull(1)?.toIntOrNull()
                     if (n != null) "G$n" else clean
                 }
                 else -> {

@@ -94,7 +94,9 @@ class ReportViewModel(private val repository: ReportRepository) : ViewModel() {
                 student
             }
         }
-        com.example.data.repository.StudentRepository.applyAutoRollNumbers(projected)
+        val deduped = com.example.data.repository.StudentRepository.deduplicateCanonicalStudents(projected)
+        com.example.data.repository.StudentRepository.applyAutoRollNumbers(deduped)
+            .sortedWith(compareBy<StudentEntity>({ it.rollNumber }, { it.name.trim().lowercase() }, { it.id }))
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),

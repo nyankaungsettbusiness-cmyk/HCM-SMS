@@ -32,8 +32,7 @@ class ReportRepository(
     private val academicYearDao: AcademicYearDao? = null
 ) {
     val allStudents: Flow<List<StudentEntity>> = studentDao.getAllStudents().map { list ->
-        val deduped = StudentRepository.deduplicateCanonicalStudents(list)
-        StudentRepository.applyAutoRollNumbers(deduped)
+        StudentRepository.applyAutoRollNumbers(list)
     }
     val allAcademicHistories: Flow<List<StudentAcademicHistoryEntity>> = academicYearDao?.getAllStudentAcademicHistories()
         ?: kotlinx.coroutines.flow.flowOf(emptyList())
@@ -105,7 +104,8 @@ class ReportRepository(
                     st
                 }
             }
-            val studentsList = StudentRepository.applyAutoRollNumbers(projectedStudents)
+            val dedupedProjected = StudentRepository.deduplicateCanonicalStudents(projectedStudents)
+            val studentsList = StudentRepository.applyAutoRollNumbers(dedupedProjected)
             val student = studentsList.find { it.id == studentId } ?: return@combine null
 
             ReportGeneratorEngine.generateReportCard(

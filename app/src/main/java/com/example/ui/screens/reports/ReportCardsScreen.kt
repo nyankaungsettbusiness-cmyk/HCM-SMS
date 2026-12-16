@@ -259,6 +259,7 @@ private fun ReportCardsScreenContent(
             students.filter { com.example.ui.viewmodel.ExamRankingViewModel.normalizeGradeKey(it.gradeName) == targetKey }
         }
         com.example.data.repository.StudentRepository.deduplicateCanonicalStudents(list)
+            .sortedWith(compareBy<StudentEntity>({ it.rollNumber }, { it.name.trim().lowercase() }, { it.id }))
     }
 
     LaunchedEffect(filteredStudents, selectedStudent) {
@@ -953,14 +954,20 @@ private fun StudentSelector(
     modifier: Modifier = Modifier
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val studentText = selectedStudent?.name ?: "Select Student"
+    var searchText by remember { mutableStateOf("") }
+    val studentText = if (selectedStudent != null) {
+        val rollPrefix = if (selectedStudent.rollNumber > 0) "#${selectedStudent.rollNumber} " else ""
+        "$rollPrefix${selectedStudent.name}"
+    } else {
+        "Select Student"
+    }
 
     Box(modifier = modifier) {
         OutlinedTextField(
             value = studentText,
             onValueChange = {},
             readOnly = true,
-            label = { Text("Student", fontSize = 10.sp) },
+            label = { Text("Student (${filteredStudents.size})", fontSize = 10.sp) },
             textStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
             trailingIcon = {
                 ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded)
@@ -973,26 +980,159 @@ private fun StudentSelector(
             modifier = Modifier
                 .matchParentSize()
                 .clip(RoundedCornerShape(8.dp))
-                .clickable { expanded = !expanded }
+                .clickable {
+                    searchText = ""
+                    expanded = true
+                }
         )
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false }
-        ) {
-            if (filteredStudents.isEmpty()) {
-                DropdownMenuItem(
-                    text = { Text("No students found", fontSize = 13.sp) },
-                    onClick = { expanded = false }
-                )
+    }
+
+    if (expanded) {
+        val query = searchText.trim().lowercase()
+        val matchingStudents = remember(filteredStudents, query) {
+            if (query.isEmpty()) {
+                filteredStudents
             } else {
-                filteredStudents.forEach { st ->
-                    DropdownMenuItem(
-                        text = { Text("${st.name} (${st.gradeName})", fontSize = 13.sp, fontWeight = FontWeight.Medium) },
-                        onClick = {
-                            onStudentSelected(st)
-                            expanded = false
+                filteredStudents.filter { st ->
+                    st.name.lowercase().contains(query) ||
+                        st.studentCode.lowercase().contains(query) ||
+                        st.gradeName.lowercase().contains(query) ||
+                        st.className.lowercase().contains(query) ||
+                        st.rollNumber.toString() == query
+                }
+            }
+        }
+
+        Dialog(
+            onDismissRequest = { expanded = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth(0.92f)
+                    .heightIn(min = 240.dp, max = 560.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 6.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text(
+                                text = "Select Student",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = "Showing ${matchingStudents.size} of ${filteredStudents.size} students",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = { expanded = false }) {
+                            Icon(Icons.Default.Close, contentDescription = "Close")
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = searchText,
+                        onValueChange = { searchText = it },
+                        placeholder = { Text("Search name, ID, roll no...", fontSize = 13.sp) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        trailingIcon = {
+                            if (searchText.isNotEmpty()) {
+                                IconButton(onClick = { searchText = "" }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear")
+                                }
+                            }
                         }
                     )
+
+                    if (matchingStudents.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 28.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No students found",
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(matchingStudents.size) { index ->
+                                val st = matchingStudents[index]
+                                val isCurrent = st.id == selectedStudent?.id
+                                Surface(
+                                    onClick = {
+                                        onStudentSelected(st)
+                                        expanded = false
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isCurrent) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            val rollPrefix = if (st.rollNumber > 0) "#${st.rollNumber}  " else ""
+                                            Text(
+                                                text = "$rollPrefix${st.name}",
+                                                fontSize = 14.sp,
+                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isCurrent) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                                            )
+                                            val subParts = listOfNotNull(
+                                                st.gradeName.takeIf { it.isNotBlank() },
+                                                st.className.takeIf { it.isNotBlank() },
+                                                st.studentCode.takeIf { it.isNotBlank() }
+                                            ).joinToString(" • ")
+                                            if (subParts.isNotBlank()) {
+                                                Text(
+                                                    text = subParts,
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.secondaryContainer,
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text(
+                                                text = st.gradeName,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.withContext
 import java.net.InetAddress
 import java.net.URI
@@ -269,6 +270,54 @@ class SyncRepository(
                 from += pageSize
             }
             return allItems
+        }
+
+        /**
+         * Reads incremental pull watermark for [watermarkKey] with a 24h safety overlap buffer,
+         * falling back to full paged fetch only when local data is empty or watermark is 0.
+         * Returns Pair(rows, fetchSucceeded).
+         */
+        suspend inline fun <reified T : Any> fetchTableWithWatermark(
+            client: SupabaseClient,
+            table: String,
+            hasLocalData: Boolean,
+            watermarkKey: String,
+            pageSize: Long = 1000L
+        ): Pair<List<T>, Boolean> {
+            val prefs = SyncManager.appContext?.getSharedPreferences("sync_watermarks", android.content.Context.MODE_PRIVATE)
+            val pullWatermarkMs = prefs?.getLong(watermarkKey, 0L) ?: 0L
+            return if (!hasLocalData || pullWatermarkMs == 0L) {
+                try {
+                    Pair(fetchAllRemotePaged<T>(client, table, pageSize), true)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("SyncRepository", "Full pull $table failed: ${e.message}")
+                    Pair(emptyList(), false)
+                }
+            } else {
+                val cutoffMillis = maxOf(0L, pullWatermarkMs - (24L * 60L * 60L * 1000L))
+                val epochFmt = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("UTC")
+                }
+                val cutoffIso = epochFmt.format(java.util.Date(cutoffMillis))
+                try {
+                    Pair(fetchRemoteUpdatedSincePaged<T>(client, table, cutoffIso, pageSize), true)
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Log.w("SyncRepository", "Delta pull $table failed: ${e.message}")
+                    Pair(emptyList(), false)
+                }
+            }
+        }
+
+        fun savePullWatermark(watermarkKey: String, timeMillis: Long = System.currentTimeMillis()) {
+            SyncManager.appContext
+                ?.getSharedPreferences("sync_watermarks", android.content.Context.MODE_PRIVATE)
+                ?.edit()
+                ?.putLong(watermarkKey, timeMillis)
+                ?.apply()
         }
     }
 
@@ -946,14 +995,7 @@ class SyncRepository(
         var pushedCount = 0
         var pulledCount = 0
 
-        val remoteStudentsList = try {
-            fetchAllRemotePaged<StudentSupabaseDto>(client, "students", 1000L)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not fetch remote students before push: ${e.message}")
-            emptyList()
-        }
+        val remoteStudentsList = getOrFetchRemoteStudents(client)
         val localStudentMaps = buildCanonicalStudentMaps()
         val remoteByUuid = remoteStudentsList.associateBy { it.uuid }
         val remoteByCode = remoteStudentsList.filter { it.studentId.isNotBlank() }.associateBy { it.studentId }
@@ -1014,8 +1056,10 @@ class SyncRepository(
                             Log.w(TAG, "Delete student by student_id failed: ${e.message}")
                         }
                     }
-                    studentDao.markStudentSynced(updatedStudent.id, targetUuid)
-                    pushedCount++
+                    if (deleteSuccess || existingRemote == null) {
+                        studentDao.markStudentSynced(updatedStudent.id, targetUuid)
+                        pushedCount++
+                    }
                     continue
                 }
 
@@ -1234,24 +1278,34 @@ class SyncRepository(
                         continue
                     }
 
-                    // Restore active Cloud student if local soft-delete is old/already synced (fixes missing student on entry phone!)
+                    // Restore active Cloud student if local soft-delete is old/already synced, OR if Supabase refused remote deletion (e.g. marks/attendance FK active on other phones)
                     if (existingLocal.isDeleted) {
                         if (existingLocal.isDirty && existingLocal.updatedAt >= remoteEntity.updatedAt) {
+                            var purgedRemotely = false
                             try {
                                 if (remoteDto.id != null) {
                                     client.from("students").delete { filter { eq("id", remoteDto.id) } }
+                                    purgedRemotely = true
                                 } else if (remoteDto.uuid.isNotBlank()) {
                                     client.from("students").delete { filter { eq("uuid", remoteDto.uuid) } }
+                                    purgedRemotely = true
                                 }
                             } catch (e: Exception) {
                                 Log.w(TAG, "Failed to purge deleted student from Supabase: ${e.message}")
                             }
-                            continue
-                        } else {
-                            studentDao.updateStudent(remoteEntity.copy(isDeleted = false, isDirty = false))
-                            pulledCount++
-                            continue
+                            if (purgedRemotely) {
+                                continue
+                            }
                         }
+                        studentDao.updateStudent(remoteEntity.copy(isDeleted = false, isDirty = false))
+                        SyncManager.appContext
+                            ?.getSharedPreferences("sync_watermarks", android.content.Context.MODE_PRIVATE)
+                            ?.edit()
+                            ?.remove("marks_pull_watermark_v1469")
+                            ?.remove("attendance_pull_watermark_v1471")
+                            ?.apply()
+                        pulledCount++
+                        continue
                     }
 
                     if (!existingLocal.isDirty || remoteEntity.updatedAt > existingLocal.updatedAt) {
@@ -2479,13 +2533,7 @@ class SyncRepository(
         val dao = assessmentDao ?: return Pair(0, 0)
         var pushed = 0; var pulled = 0
 
-        val remoteList = try {
-            fetchAllRemotePaged<AssessmentSupabaseDto>(client, "assessments", 1000L)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            emptyList()
-        }
+        val remoteList = getOrFetchRemoteAssessments(client)
         val remoteMap = remoteList.associateBy { it.uuid }
         val preLocalAssessments = dao.getAllAssessmentsList()
         val preLocalByUuid = preLocalAssessments.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
@@ -3097,12 +3145,21 @@ class SyncRepository(
         val localStudentCache = mutableMapOf<Long, Long>()
 
         try {
-            val allRemoteResults = fetchAllRemotePaged<AssessmentResultSupabaseDto>(client, "assessment_results", 1000L)
+            val allLocalResults = dao.getAllAssessmentResults().firstOrNull().orEmpty()
+            val existingResultByUuid = allLocalResults.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
+            val localStudentsById = studentDao.getAllStudentsList().associateBy { it.id }
+
+            val (allRemoteResults, pullOk) = fetchTableWithWatermark<AssessmentResultSupabaseDto>(
+                client = client,
+                table = "assessment_results",
+                hasLocalData = allLocalResults.isNotEmpty(),
+                watermarkKey = "results_pull_watermark_v1471"
+            )
             val remotes = allRemoteResults
             val pulledSummaries = mutableListOf<AssessmentResultSummaryEntity>()
 
             for (remoteDto in remotes) {
-                val existingLocal = if (remoteDto.uuid.isNotBlank()) dao.getAssessmentResultByUuid(remoteDto.uuid) else null
+                val existingLocal = if (remoteDto.uuid.isNotBlank()) existingResultByUuid[remoteDto.uuid] else null
 
                 val localAssessmentId = if (existingLocal != null && existingLocal.assessmentId > 0) {
                     existingLocal.assessmentId
@@ -3152,7 +3209,7 @@ class SyncRepository(
                     }
                 } else {
                     if (!remoteDto.isDeleted) {
-                        val student = studentDao.getStudentById(localStudentId)
+                        val student = localStudentsById[localStudentId]
                         val newEntity = remoteDto.toEntity(
                             existingLocalId = 0,
                             resolvedAssessmentId = targetAssessmentId,
@@ -3169,6 +3226,9 @@ class SyncRepository(
 
             if (pulledSummaries.isNotEmpty()) {
                 dao.insertOrUpdateResultSummaries(pulledSummaries)
+            }
+            if (pullOk) {
+                savePullWatermark("results_pull_watermark_v1471")
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -3259,17 +3319,22 @@ class SyncRepository(
     }
 
     private suspend fun prefetchStudentIdLookupMaps(client: SupabaseClient): Triple<Map<Long?, StudentSupabaseDto>, Map<String, StudentSupabaseDto>, Map<String, StudentSupabaseDto>> {
-        val remoteStudentsList = fetchAllRemotePaged<StudentSupabaseDto>(client, "students", 1000L)
+        val remoteStudentsList = getOrFetchRemoteStudents(client)
+        val localMaps = buildCanonicalStudentMaps()
         val remoteStudentById = remoteStudentsList.associateBy { it.id }
         val remoteStudentByUuid = remoteStudentsList.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
         val remoteStudentByCode = remoteStudentsList.filter { it.studentId.isNotBlank() }.associateBy { it.studentId.trim().uppercase() }
 
         remoteStudentsList.forEach { remoteStudent ->
             if (remoteStudent.id != null) {
+                val rCode = remoteStudent.studentId.trim().uppercase()
+                val rName = remoteStudent.name.trim().lowercase()
                 val localStudent = (if (remoteStudent.uuid.isNotBlank()) {
-                    studentDao.getStudentByUuid(remoteStudent.uuid)
-                } else null) ?: (if (remoteStudent.studentId.isNotBlank()) {
-                    studentDao.getStudentByCode(remoteStudent.studentId)
+                    localMaps.byUuid[remoteStudent.uuid]
+                } else null) ?: (if (rCode.isNotBlank() && rName.isNotBlank()) {
+                    localMaps.byCodeAndName["$rCode|$rName"]
+                } else null) ?: (if (rCode.isNotBlank()) {
+                    localMaps.byCode[rCode]
                 } else null)
 
                 if (localStudent != null) {
@@ -3411,7 +3476,14 @@ class SyncRepository(
         }
 
         try {
-            val allRemoteHolistic = fetchAllRemotePaged<HolisticResultSupabaseDto>(client, "holistic_results", 1000L)
+            val allLocalHolistic = dao.getAllHolisticResults().firstOrNull().orEmpty()
+            val existingHolisticByUuid = allLocalHolistic.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
+            val (allRemoteHolistic, holisticPullOk) = fetchTableWithWatermark<HolisticResultSupabaseDto>(
+                client = client,
+                table = "holistic_results",
+                hasLocalData = allLocalHolistic.isNotEmpty(),
+                watermarkKey = "holistic_pull_watermark_v1471"
+            )
             val allLocalStudents = studentDao.getAllStudentsList()
             val studentById = allLocalStudents.associateBy { it.id }
             val studentByUuid = allLocalStudents.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
@@ -3443,7 +3515,7 @@ class SyncRepository(
                 val resolvedCategoryId = localCat?.id ?: remoteDto.categoryId
                 val resolvedCategoryName = localCat?.categoryName ?: remoteCat?.let { it.categoryName.ifBlank { it.name } } ?: ""
 
-                val existingLocal = if (remoteDto.uuid.isNotBlank()) dao.getHolisticResultByUuid(remoteDto.uuid) else null
+                val existingLocal = if (remoteDto.uuid.isNotBlank()) existingHolisticByUuid[remoteDto.uuid] else null
                 if (existingLocal != null) {
                     val remoteEntity = remoteDto.toEntity(
                         existingLocalId = existingLocal.id,
@@ -3471,6 +3543,9 @@ class SyncRepository(
             if (toUpsert.isNotEmpty()) {
                 toUpsert.chunked(500).forEach { dao.insertOrUpdateHolisticResults(it) }
                 pulled += toUpsert.size
+            }
+            if (holisticPullOk) {
+                savePullWatermark("holistic_pull_watermark_v1471")
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to pull remote holistic_results: ${e.message}")
@@ -3640,7 +3715,14 @@ class SyncRepository(
         }
 
         try {
-            val remotes = fetchAllRemotePaged<SgiResultSupabaseDto>(client, "sgi_results", 1000L)
+            val allLocalSgi = dao.getAllSgiResults().firstOrNull().orEmpty()
+            val existingSgiByUuid = allLocalSgi.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
+            val (remotes, sgiPullOk) = fetchTableWithWatermark<SgiResultSupabaseDto>(
+                client = client,
+                table = "sgi_results",
+                hasLocalData = allLocalSgi.isNotEmpty(),
+                watermarkKey = "sgi_pull_watermark_v1471"
+            )
             val allLocalStudents = studentDao.getAllStudentsList()
             val studentById = allLocalStudents.associateBy { it.id }
             val studentByUuid = allLocalStudents.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
@@ -3664,7 +3746,7 @@ class SyncRepository(
                 val resolvedSgiId = localSgi?.id ?: remoteDto.categoryId
                 val resolvedSgiName = localSgi?.indicatorName ?: remoteSgi?.let { it.categoryName.ifBlank { it.name } } ?: ""
 
-                val existingLocal = if (remoteDto.uuid.isNotBlank()) dao.getSgiResultByUuid(remoteDto.uuid) else null
+                val existingLocal = if (remoteDto.uuid.isNotBlank()) existingSgiByUuid[remoteDto.uuid] else null
                 if (existingLocal != null) {
                     val remoteEntity = remoteDto.toEntity(
                         existingLocalId = existingLocal.id,
@@ -3692,6 +3774,9 @@ class SyncRepository(
             if (toUpsert.isNotEmpty()) {
                 toUpsert.chunked(500).forEach { dao.insertOrUpdateSgiResults(it) }
                 pulled += toUpsert.size
+            }
+            if (sgiPullOk) {
+                savePullWatermark("sgi_pull_watermark_v1471")
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to pull remote sgi_results: ${e.message}")
@@ -3792,7 +3877,14 @@ class SyncRepository(
         }
 
         try {
-            val remotes = fetchAllRemotePaged<TeacherCommentSupabaseDto>(client, "teacher_comments", 1000L)
+            val allLocalComments = dao.getAllTeacherComments().firstOrNull().orEmpty()
+            val existingCommentByUuid = allLocalComments.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
+            val (remotes, commentsPullOk) = fetchTableWithWatermark<TeacherCommentSupabaseDto>(
+                client = client,
+                table = "teacher_comments",
+                hasLocalData = allLocalComments.isNotEmpty(),
+                watermarkKey = "comments_pull_watermark_v1471"
+            )
             val allLocalStudents = studentDao.getAllStudentsList()
             val studentById = allLocalStudents.associateBy { it.id }
             val studentByUuid = allLocalStudents.filter { it.uuid.isNotBlank() }.associateBy { it.uuid }
@@ -3808,7 +3900,7 @@ class SyncRepository(
                     ?: (if (remoteStudentById.isEmpty()) studentById[remoteDto.studentId] else null)
                 if (localStudent == null) continue
 
-                val existingLocal = if (remoteDto.uuid.isNotBlank()) dao.getTeacherCommentByUuid(remoteDto.uuid) else null
+                val existingLocal = if (remoteDto.uuid.isNotBlank()) existingCommentByUuid[remoteDto.uuid] else null
                 if (existingLocal != null) {
                     val remoteEntity = remoteDto.toEntity(
                         existingLocalId = existingLocal.id,
@@ -3832,6 +3924,9 @@ class SyncRepository(
             if (toUpsert.isNotEmpty()) {
                 toUpsert.chunked(500).forEach { dao.insertOrUpdateTeacherComments(it) }
                 pulled += toUpsert.size
+            }
+            if (commentsPullOk) {
+                savePullWatermark("comments_pull_watermark_v1471")
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to pull remote teacher_comments: ${e.message}")
@@ -4056,22 +4151,17 @@ class SyncRepository(
 
         try {
             val allLocalAttendance = dao.getAllAttendanceRecordsSync()
-            val allRemoteAttendance = if (allLocalAttendance.isEmpty()) {
-                fetchAllRemotePaged<AttendanceRecordSupabaseDto>(client, "attendance_records", 1000L)
-            } else {
-                val latestLocalMillis = allLocalAttendance.maxOfOrNull { it.updatedAt } ?: 0L
-                val cutoffMillis = if (latestLocalMillis > 0L) {
-                    maxOf(0L, latestLocalMillis - (7L * 24L * 60L * 60L * 1000L))
-                } else 0L
-                val cutoffIso = millisToIso(cutoffMillis)
-                try {
-                    fetchRemoteUpdatedSincePaged<AttendanceRecordSupabaseDto>(client, "attendance_records", cutoffIso, 1000L)
-                } catch (filterEx: Exception) {
-                    Log.w(TAG, "Delta pull attendance failed: ${filterEx.message}, skipping pull to protect local data")
-                    emptyList()
-                }
-            }
+            val (allRemoteAttendance, attPullOk) = fetchTableWithWatermark<AttendanceRecordSupabaseDto>(
+                client = client,
+                table = "attendance_records",
+                hasLocalData = allLocalAttendance.isNotEmpty(),
+                watermarkKey = "attendance_pull_watermark_v1471"
+            )
 
+            if (attPullOk && allRemoteAttendance.isEmpty()) {
+                savePullWatermark("attendance_pull_watermark_v1471")
+                return Pair(pushed, 0)
+            }
             if (allRemoteAttendance.isEmpty()) {
                 return Pair(pushed, 0)
             }
@@ -4183,6 +4273,9 @@ class SyncRepository(
             if (toInsertOrUpdate.isNotEmpty()) {
                 dao.insertOrUpdateAttendance(toInsertOrUpdate)
                 pulled += toInsertOrUpdate.size
+            }
+            if (attPullOk) {
+                savePullWatermark("attendance_pull_watermark_v1471")
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
