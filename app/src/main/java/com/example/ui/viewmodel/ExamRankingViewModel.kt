@@ -124,6 +124,7 @@ class ExamRankingViewModel(
                     assessmentType = "ALL TESTS ($count)",
                     academicYear = year,
                     month = "All Months",
+                    assessmentDate = "",
                     maxMarks = 0
                 )
             }
@@ -164,6 +165,7 @@ class ExamRankingViewModel(
                 assessmentType = "ALL $aggCategoryKey TESTS (${catAsms.size})",
                 academicYear = year,
                 month = "All Months",
+                assessmentDate = "",
                 maxMarks = 0
             )
         } else if (asmId != null) {
