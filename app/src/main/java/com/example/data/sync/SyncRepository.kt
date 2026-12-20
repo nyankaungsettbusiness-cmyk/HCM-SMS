@@ -247,6 +247,40 @@ class SyncRepository(
         }
 
         /**
+         * Strict paged fetch that retries a failing page once and throws on persistent failure
+         * so watermarked pulls NEVER advance a watermark or report success on a partial download.
+         */
+        suspend inline fun <reified T : Any> fetchAllRemotePagedStrict(
+            client: SupabaseClient,
+            table: String,
+            pageSize: Long = 1000L
+        ): List<T> {
+            val allItems = mutableListOf<T>()
+            var from = 0L
+            while (true) {
+                val to = from + pageSize - 1L
+                val page = try {
+                    client.from(table).select {
+                        range(from, to)
+                    }.decodeList<T>()
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (firstErr: Exception) {
+                    Log.w("SyncRepository", "fetchAllRemotePagedStrict($table) retrying range $from..$to: ${firstErr.message}")
+                    kotlinx.coroutines.delay(400L)
+                    client.from(table).select {
+                        range(from, to)
+                    }.decodeList<T>()
+                }
+                if (page.isEmpty()) break
+                allItems.addAll(page)
+                if (page.size < pageSize) break
+                from += pageSize
+            }
+            return allItems
+        }
+
+        /**
          * Fetch all rows updated after [cutoffIso] using range-based chunking.
          * Throws on network error so callers can avoid applying partial pulls.
          */
@@ -260,10 +294,21 @@ class SyncRepository(
             var from = 0L
             while (true) {
                 val to = from + pageSize - 1L
-                val page = client.from(table).select {
-                    filter { gt("updated_at", cutoffIso) }
-                    range(from, to)
-                }.decodeList<T>()
+                val page = try {
+                    client.from(table).select {
+                        filter { gt("updated_at", cutoffIso) }
+                        range(from, to)
+                    }.decodeList<T>()
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (firstErr: Exception) {
+                    Log.w("SyncRepository", "fetchRemoteUpdatedSincePaged($table) retrying range $from..$to: ${firstErr.message}")
+                    kotlinx.coroutines.delay(400L)
+                    client.from(table).select {
+                        filter { gt("updated_at", cutoffIso) }
+                        range(from, to)
+                    }.decodeList<T>()
+                }
                 if (page.isEmpty()) break
                 allItems.addAll(page)
                 if (page.size < pageSize) break
@@ -288,7 +333,7 @@ class SyncRepository(
             val pullWatermarkMs = prefs?.getLong(watermarkKey, 0L) ?: 0L
             return if (!hasLocalData || pullWatermarkMs == 0L) {
                 try {
-                    Pair(fetchAllRemotePaged<T>(client, table, pageSize), true)
+                    Pair(fetchAllRemotePagedStrict<T>(client, table, pageSize), true)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -1301,7 +1346,7 @@ class SyncRepository(
                         SyncManager.appContext
                             ?.getSharedPreferences("sync_watermarks", android.content.Context.MODE_PRIVATE)
                             ?.edit()
-                            ?.remove("marks_pull_watermark_v1469")
+                            ?.remove("marks_pull_watermark_v1472")
                             ?.remove("attendance_pull_watermark_v1471")
                             ?.apply()
                         pulledCount++
@@ -1351,7 +1396,7 @@ class SyncRepository(
             SyncManager.appContext
                 ?.getSharedPreferences("sync_watermarks", android.content.Context.MODE_PRIVATE)
                 ?.edit()
-                ?.putLong("marks_pull_watermark_v1469", 0L)
+                ?.putLong("marks_pull_watermark_v1472", 0L)
                 ?.apply()
         }
 
@@ -1528,14 +1573,6 @@ class SyncRepository(
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to pull remote teachers: ${e.message}")
-        }
-
-        if (pulledCount > 0) {
-            SyncManager.appContext
-                ?.getSharedPreferences("sync_watermarks", android.content.Context.MODE_PRIVATE)
-                ?.edit()
-                ?.putLong("marks_pull_watermark_v1469", 0L)
-                ?.apply()
         }
 
         return Pair(pushedCount, pulledCount)
@@ -2874,17 +2911,20 @@ class SyncRepository(
         try {
             val currentLocalMarks = dao.getAllMarksSync()
             val prefs = SyncManager.appContext?.getSharedPreferences("sync_watermarks", android.content.Context.MODE_PRIVATE)
-            val pullWatermarkMs = prefs?.getLong("marks_pull_watermark_v1469", 0L) ?: 0L
+            val pullWatermarkMs = prefs?.getLong("marks_pull_watermark_v1472", 0L) ?: 0L
             var pullSucceeded = false
             val allRemoteMarks = if (currentLocalMarks.isEmpty() || pullWatermarkMs == 0L) {
                 try {
-                    fetchAllRemotePaged<StudentMarkSupabaseDto>(client, "student_marks", 1000L).also {
+                    fetchAllRemotePagedStrict<StudentMarkSupabaseDto>(client, "student_marks", 1000L).also {
                         pullSucceeded = true
                     }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     Log.w(TAG, "Full pull student_marks failed: ${e.message}")
+                    if (lastSyncErrorDetail.isNullOrBlank()) {
+                        lastSyncErrorDetail = "အမှတ်စာရင်း အပြည့်အစုံ ဆွဲမရပါ: ${e.message ?: "Network error"}"
+                    }
                     emptyList()
                 }
             } else {
@@ -2895,14 +2935,19 @@ class SyncRepository(
                     fetchRemoteUpdatedSincePaged<StudentMarkSupabaseDto>(client, "student_marks", cutoffIso, 1000L).also {
                         pullSucceeded = true
                     }
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
                 } catch (filterEx: Exception) {
                     Log.w(TAG, "Delta pull student_marks failed: ${filterEx.message}, skipping pull to protect local data")
+                    if (lastSyncErrorDetail.isNullOrBlank()) {
+                        lastSyncErrorDetail = "အမှတ်စာရင်း Delta ဆွဲမရပါ: ${filterEx.message ?: "Network error"}"
+                    }
                     emptyList()
                 }
             }
 
             if (pullSucceeded && allRemoteMarks.isEmpty()) {
-                prefs?.edit()?.putLong("marks_pull_watermark_v1469", System.currentTimeMillis())?.apply()
+                prefs?.edit()?.putLong("marks_pull_watermark_v1472", System.currentTimeMillis())?.apply()
                 return Pair(pushed, 0)
             }
             if (allRemoteMarks.isEmpty()) {
@@ -2935,6 +2980,7 @@ class SyncRepository(
             val sortedRemoteMarks = allRemoteMarks.sortedBy { parseIsoToMillis(it.updatedAt) }
             val dedupPulledMap = LinkedHashMap<String, StudentMarkEntity>()
             var skippedUnmatchedStudents = 0
+            var skippedUnmatchedAssessments = 0
 
             for (remoteDto in sortedRemoteMarks) {
                 // 1. Resolve Local Student prioritizing exact UUID / remoteId cache / code+name before bare studentCode
@@ -2969,6 +3015,7 @@ class SyncRepository(
                     ?: (if (!assessmentsFetchOk && remoteAssessment == null) assessmentById[remoteDto.assessmentId] else null)
 
                 if (localAssessment == null) {
+                    skippedUnmatchedAssessments++
                     Log.w(TAG, "Skipping remote student_mark (uuid=${remoteDto.uuid}): assessment not found locally")
                     continue
                 }
@@ -3052,15 +3099,20 @@ class SyncRepository(
                 dao.insertOrUpdateMarks(pulledEntities)
                 pulled += pulledEntities.size
             }
-            if (pullSucceeded && skippedUnmatchedStudents == 0) {
+            if (pullSucceeded && skippedUnmatchedStudents == 0 && skippedUnmatchedAssessments == 0) {
                 val maxRemoteMs = allRemoteMarks.maxOfOrNull { parseIsoToMillis(it.updatedAt) } ?: 0L
                 val nextWatermark = maxOf(System.currentTimeMillis(), maxRemoteMs)
-                prefs?.edit()?.putLong("marks_pull_watermark_v1469", nextWatermark)?.apply()
+                prefs?.edit()?.putLong("marks_pull_watermark_v1472", nextWatermark)?.apply()
+            } else if ((skippedUnmatchedStudents > 0 || skippedUnmatchedAssessments > 0) && lastSyncErrorDetail.isNullOrBlank()) {
+                lastSyncErrorDetail = "အမှတ်အချို့ ချိတ်ဆက်မရပါ (ကျောင်းသားမတွေ့: $skippedUnmatchedStudents, စာမေးပွဲမတွေ့: $skippedUnmatchedAssessments)"
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Failed to pull remote student_marks: ${e.message}", e)
+            if (lastSyncErrorDetail.isNullOrBlank()) {
+                lastSyncErrorDetail = "အမှတ်စာရင်း ဆွဲယူမှု အမှား: ${e.message ?: "Unknown error"}"
+            }
         }
         return Pair(pushed, pulled)
     }

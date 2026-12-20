@@ -101,6 +101,34 @@ class ExamRankingViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    // Virtual aggregate assessment options (e.g. ALL MONTHLY TESTS, ALL PILOT TESTS, ALL WEEKLY TESTS)
+    val aggregateAssessments: StateFlow<List<AssessmentEntity>> = combine(
+        availableAssessments,
+        selectedGrade,
+        selectedAcademicYear
+    ) { asms, grade, year ->
+        val presentCats = asms
+            .filter { !it.isDeleted }
+            .map { com.example.data.report.engine.DynamicExaminationEngine.classifyAssessmentCategory(it) }
+            .toSet()
+        listOf("MONTHLY", "PILOT", "WEEKLY", "CET", "UNIT")
+            .filter { it in presentCats }
+            .map { catKey ->
+                val count = asms.count { !it.isDeleted && com.example.data.report.engine.DynamicExaminationEngine.classifyAssessmentCategory(it) == catKey }
+                AssessmentEntity(
+                    id = aggregateIdForCategory(catKey),
+                    assessmentName = aggregateLabelForCategory(catKey),
+                    grade = grade,
+                    className = "All",
+                    subjectName = "All Subjects",
+                    assessmentType = "ALL TESTS ($count)",
+                    academicYear = year,
+                    month = "All Months",
+                    maxMarks = 0
+                )
+            }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     private val filterParams: Flow<FilterParams> = combine(
         selectedAcademicYear,
         selectedGrade,
@@ -122,7 +150,23 @@ class ExamRankingViewModel(
         val asmId = params.asmId
         val filterSub = params.subject
 
-        val currentAsm = if (asmId != null) {
+        val aggCategoryKey = categoryKeyForAggregateId(asmId)
+        val currentAsm = if (aggCategoryKey != null) {
+            val catAsms = assessments.filter {
+                !it.isDeleted && com.example.data.report.engine.DynamicExaminationEngine.classifyAssessmentCategory(it) == aggCategoryKey
+            }
+            AssessmentEntity(
+                id = asmId!!,
+                assessmentName = aggregateLabelForCategory(aggCategoryKey),
+                grade = grade,
+                className = "All",
+                subjectName = "All Subjects",
+                assessmentType = "ALL $aggCategoryKey TESTS (${catAsms.size})",
+                academicYear = year,
+                month = "All Months",
+                maxMarks = 0
+            )
+        } else if (asmId != null) {
             assessments.find { it.id == asmId } ?: assessments.firstOrNull()
         } else {
             // Pick first assessment that has marks for this grade, or fallback to first
@@ -175,6 +219,134 @@ class ExamRankingViewModel(
         val gradeStudents = com.example.data.repository.StudentRepository
             .deduplicateCanonicalStudents(allGradeRows)
             .sortedBy { it.rollNumber }
+
+        if (aggCategoryKey != null) {
+            val catAsms = assessments.filter {
+                !it.isDeleted && com.example.data.report.engine.DynamicExaminationEngine.classifyAssessmentCategory(it) == aggCategoryKey
+            }.sortedWith(
+                compareBy<AssessmentEntity>(
+                    { com.example.data.report.engine.DynamicExaminationEngine.monthOrderIndex(it.month).let { idx -> if (idx >= 0) idx else 99 } },
+                    { it.id }
+                )
+            )
+            val catAsmIds = catAsms.map { it.id }.toSet()
+            val coreOnlyAgg = aggCategoryKey in setOf("MONTHLY", "PILOT", "CET")
+            val cleanedByStudent = com.example.data.report.engine.DynamicExaminationEngine.normalizeCohortMarksForRanking(
+                studentMarks = allMarks,
+                allStudents = yearStudents,
+                assessmentIds = catAsmIds,
+                gradeName = grade,
+                coreOnly = coreOnlyAgg
+            )
+            val isHighSchoolAgg = targetGradeKey in listOf("G10", "G11", "G12")
+            val examTitles = catAsms.map { it.assessmentName }.distinct()
+
+            val aggItems = gradeStudents.map { student ->
+                val rawStuMarks = cleanedByStudent[student.id].orEmpty()
+                val stuMarks = if (filterSub != "ALL" && filterSub.isNotBlank()) {
+                    val targetCanonical = com.example.data.report.engine.DynamicExaminationEngine
+                        .canonicalCoreSubjectForGrade(grade, student.stream, filterSub) ?: filterSub.trim()
+                    rawStuMarks.filter { m ->
+                        val mCan = com.example.data.report.engine.DynamicExaminationEngine
+                            .canonicalCoreSubjectForGrade(grade, student.stream, m.subjectName) ?: m.subjectName.trim()
+                        mCan.equals(targetCanonical, ignoreCase = true) || m.subjectName.equals(filterSub, ignoreCase = true)
+                    }
+                } else rawStuMarks
+
+                val isSteams2 = isHighSchoolAgg && (
+                    student.stream.trim().uppercase().contains("2") ||
+                    student.stream.trim().uppercase().contains("ECON")
+                )
+                val displayName = if (isHighSchoolAgg && isSteams2) "${student.name} (Eco)" else student.name
+
+                val marksMap = mutableMapOf<String, Double?>()
+                val scoreTypes = mutableMapOf<String, MarkScoreType>()
+                var totalObtained = 0.0
+                var totalMax = 0
+                var distinctionCount = 0
+                var isPassed = true
+                var hasAnyMark = false
+
+                catAsms.forEach { asm ->
+                    val asmStuMarks = stuMarks.filter { it.assessmentId == asm.id && it.obtainedMarks != null }
+                    if (asmStuMarks.isNotEmpty()) {
+                        hasAnyMark = true
+                        val asmObt = asmStuMarks.sumOf { it.obtainedMarks ?: 0.0 }
+                        val asmMax = asmStuMarks.sumOf { it.maxMarks }
+                        marksMap[asm.assessmentName] = (asmObt * 10.0).let { kotlin.math.round(it) / 10.0 }
+                        totalObtained += asmObt
+                        totalMax += asmMax
+                        var asmHasFail = false
+                        var asmHasDist = false
+                        asmStuMarks.forEach { m ->
+                            val s = m.obtainedMarks ?: 0.0
+                            if (s < m.passMark) {
+                                isPassed = false
+                                asmHasFail = true
+                            } else if (s >= m.distinctionMark) {
+                                distinctionCount++
+                                asmHasDist = true
+                            }
+                        }
+                        scoreTypes[asm.assessmentName] = when {
+                            asmHasFail -> MarkScoreType.FAIL
+                            asmHasDist -> MarkScoreType.DISTINCTION
+                            else -> MarkScoreType.NORMAL
+                        }
+                    } else {
+                        marksMap.putIfAbsent(asm.assessmentName, null)
+                        scoreTypes.putIfAbsent(asm.assessmentName, MarkScoreType.EMPTY)
+                    }
+                }
+                if (!hasAnyMark) isPassed = false
+
+                StudentRankingItem(
+                    rank = 0,
+                    studentId = student.id,
+                    studentCode = student.studentCode,
+                    studentName = student.name,
+                    displayName = displayName,
+                    rollNo = student.rollNumber,
+                    stream = student.stream,
+                    subjectMarks = marksMap,
+                    totalObtained = kotlin.math.round(totalObtained * 10.0) / 10.0,
+                    totalMax = totalMax,
+                    distinctionCount = distinctionCount,
+                    distinctionText = "${distinctionCount}D",
+                    isPassed = isPassed,
+                    resultStatus = if (!hasAnyMark) "Pending" else if (isPassed) "Pass" else "Fail",
+                    subjectScoreTypes = scoreTypes
+                )
+            }
+
+            val sortedAgg = aggItems.sortedWith(
+                compareByDescending<StudentRankingItem> { it.totalMax > 0 }
+                    .thenByDescending { it.isPassed }
+                    .thenByDescending { it.totalObtained }
+                    .thenByDescending { it.distinctionCount }
+                    .thenBy { it.rollNo }
+            )
+            val rankedAgg = mutableListOf<StudentRankingItem>()
+            var currRank = 1
+            for (i in sortedAgg.indices) {
+                if (i > 0) {
+                    val prev = sortedAgg[i - 1]
+                    val curr = sortedAgg[i]
+                    if (curr.isPassed != prev.isPassed || curr.totalObtained < prev.totalObtained) {
+                        currRank = i + 1
+                    }
+                }
+                rankedAgg.add(sortedAgg[i].copy(rank = currRank))
+            }
+
+            return@combine RankingResultData(
+                academicYear = year,
+                grade = grade,
+                assessment = currentAsm,
+                subjects = examTitles,
+                rankingItems = rankedAgg
+            )
+        }
 
         val rawAsmMarks = allMarks.filter { it.assessmentId == currentAsm.id }
 
@@ -340,7 +512,23 @@ class ExamRankingViewModel(
         marksDao.getAllMarks()
     ) { currentRanking, assessments, allMarks ->
         val asm = currentRanking?.assessment
-        if (asm != null) {
+        val aggCatKey = categoryKeyForAggregateId(asm?.id)
+        if (asm != null && aggCatKey != null) {
+            val catAsmIds = assessments
+                .filter { !it.isDeleted && com.example.data.report.engine.DynamicExaminationEngine.classifyAssessmentCategory(it) == aggCatKey }
+                .map { it.id }
+                .toSet()
+            val catSubjects = allMarks
+                .filter { !it.isDeleted && it.assessmentId in catAsmIds && it.obtainedMarks != null }
+                .map { m ->
+                    if (aggCatKey in setOf("MONTHLY", "PILOT", "CET")) {
+                        com.example.data.report.engine.DynamicExaminationEngine
+                            .canonicalCoreSubjectForGrade(asm.grade, "", m.subjectName) ?: m.subjectName
+                    } else m.subjectName
+                }
+                .distinct()
+            (listOf("ALL") + sortSubjectsLogically(catSubjects)).distinct()
+        } else if (asm != null) {
             val asmMarks = allMarks.filter { it.assessmentId == asm.id }
             val subs = sortSubjectsLogically(asmMarks.map { it.subjectName }.distinct())
             (listOf("ALL") + subs).distinct()
@@ -397,6 +585,39 @@ class ExamRankingViewModel(
     }
 
     companion object {
+        const val AGG_MONTHLY_ID = -101L
+        const val AGG_PILOT_ID = -102L
+        const val AGG_WEEKLY_ID = -103L
+        const val AGG_CET_ID = -104L
+        const val AGG_UNIT_ID = -105L
+
+        fun categoryKeyForAggregateId(id: Long?): String? = when (id) {
+            AGG_MONTHLY_ID -> "MONTHLY"
+            AGG_PILOT_ID -> "PILOT"
+            AGG_WEEKLY_ID -> "WEEKLY"
+            AGG_CET_ID -> "CET"
+            AGG_UNIT_ID -> "UNIT"
+            else -> null
+        }
+
+        fun aggregateIdForCategory(categoryKey: String): Long = when (categoryKey) {
+            "MONTHLY" -> AGG_MONTHLY_ID
+            "PILOT" -> AGG_PILOT_ID
+            "WEEKLY" -> AGG_WEEKLY_ID
+            "CET" -> AGG_CET_ID
+            "UNIT" -> AGG_UNIT_ID
+            else -> -199L
+        }
+
+        fun aggregateLabelForCategory(categoryKey: String): String = when (categoryKey) {
+            "MONTHLY" -> "ALL MONTHLY TESTS"
+            "PILOT" -> "ALL PILOT TESTS"
+            "WEEKLY" -> "ALL WEEKLY TESTS"
+            "CET" -> "ALL CET TESTS"
+            "UNIT" -> "ALL UNIT TESTS"
+            else -> "ALL TESTS"
+        }
+
         fun normalizeGradeKey(grade: String): String {
             // Strip all Unicode whitespace, format/zero-width chars (\p{Z}, \p{Cf}), hyphens and underscores
             val clean = grade

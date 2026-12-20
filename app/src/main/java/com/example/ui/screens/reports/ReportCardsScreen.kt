@@ -1205,6 +1205,7 @@ fun TestVisibilityDialog(
     var selectedMonthlyMonths by remember { mutableStateOf(ReportAssessmentVisibilityManager.getSelectedMonthlyMonths(context)) }
     var alwaysUseLatestHcm by remember { mutableStateOf(ReportAssessmentVisibilityManager.getAlwaysUseLatestHcm(context)) }
     var useCumulativeSgi by remember { mutableStateOf(ReportAssessmentVisibilityManager.getUseCumulativeSgi(context)) }
+    var showAllTestRanking by remember { mutableStateOf(ReportAssessmentVisibilityManager.getShowAllTestRanking(context)) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1288,6 +1289,16 @@ fun TestVisibilityDialog(
                     onCheckedChange = {
                         customVisible = it
                         ReportAssessmentVisibilityManager.setVisibility(context, ReportAssessmentVisibilityManager.KEY_CUSTOM_EXAM, it)
+                        reportViewModel.refreshVisibility(context)
+                    }
+                )
+
+                VisibilityToggleRow(
+                    label = "All Tests Ranking Summary (Monthly / Pilot / Weekly / CET)",
+                    checked = showAllTestRanking,
+                    onCheckedChange = {
+                        showAllTestRanking = it
+                        ReportAssessmentVisibilityManager.setShowAllTestRanking(context, it)
                         reportViewModel.refreshVisibility(context)
                     }
                 )

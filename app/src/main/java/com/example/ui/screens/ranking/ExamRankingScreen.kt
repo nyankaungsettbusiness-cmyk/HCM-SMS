@@ -55,6 +55,7 @@ fun ExamRankingScreen(
     val availableYears by viewModel.availableAcademicYears.collectAsState()
     val availableGrades = viewModel.availableGrades
     val availableAssessments by viewModel.availableAssessments.collectAsState()
+    val aggregateAssessments by viewModel.aggregateAssessments.collectAsState()
     val availableSubjects by viewModel.availableSubjects.collectAsState()
     val rankingData by viewModel.rankingData.collectAsState()
 
@@ -238,7 +239,7 @@ fun ExamRankingScreen(
                     )
                     RankingExamDropdownChip(
                         label = "Exam: ${rankingData?.assessment?.assessmentName ?: "Select Exam"}",
-                        assessments = availableAssessments,
+                        assessments = aggregateAssessments + availableAssessments,
                         selectedAssessmentId = selectedAssessmentId,
                         onAssessmentSelected = { viewModel.setAssessmentId(it) }
                     )
@@ -639,11 +640,22 @@ private fun RankingExamDropdownChip(
                 )
             } else {
                 assessments.forEach { asm ->
+                    val isAggregate = asm.id < 0L
                     DropdownMenuItem(
+                        modifier = if (isAggregate) Modifier.background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)) else Modifier,
                         text = {
                             Column {
-                                Text(asm.assessmentName, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                Text("${asm.grade} (${asm.className}) • ${asm.assessmentType} • Max ${asm.maxMarks}", fontSize = 10.sp, color = Color.Gray)
+                                Text(
+                                    text = asm.assessmentName,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isAggregate) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = if (isAggregate) "Combined Ranking • ${asm.assessmentType}" else "${asm.grade} (${asm.className}) • ${asm.assessmentType} • Max ${asm.maxMarks}",
+                                    fontSize = 10.sp,
+                                    color = Color.Gray
+                                )
                             }
                         },
                         onClick = {

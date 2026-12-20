@@ -142,7 +142,8 @@ data class ReportGenerationOptions(
     val attendanceMode: ReportAttendanceMode = ReportAttendanceMode.BOTH,
     val selectedMonthlyMonths: List<String> = emptyList(),
     val alwaysUseLatestHcm: Boolean = false,
-    val useCumulativeSgi: Boolean = true
+    val useCumulativeSgi: Boolean = true,
+    val showAllTestRanking: Boolean = true
 )
 
 data class GeneratedReportCardData(
@@ -159,6 +160,8 @@ data class GeneratedReportCardData(
     val kgSgiSummary: ReportSgiSummary? = null,
     val primaryReportSummary: PrimaryReportSummary? = null,
     val allTestRankSummary: String? = null,
+    val categoryRankSummaries: Map<String, String> = emptyMap(),
+    val showAllTestRanking: Boolean = true,
     val attendanceMode: ReportAttendanceMode = ReportAttendanceMode.BOTH,
     val useCumulativeSgi: Boolean = true,
     val generatedAt: Long = 0L

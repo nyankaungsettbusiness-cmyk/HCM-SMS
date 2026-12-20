@@ -1361,47 +1361,62 @@ object PdfReportCardGenerator {
             }
         }
 
-        val allTestRankStr = data.allTestRankSummary
-        if (!allTestRankStr.isNullOrBlank() && data.dynamicExamTables.isNotEmpty()) {
-            val barH = 24f
-            ctx.ensureSpace(barH + 6f)
-            val barTop = ctx.curY
-            val canvas = ctx.canvas
-            if (canvas != null) {
-                val bgPaint = Paint().apply {
-                    color = COLOR_TINT_BG
-                    style = Paint.Style.FILL
+        if (data.showAllTestRanking && data.dynamicExamTables.isNotEmpty()) {
+            val rankBars = buildList {
+                if (showMonthly) data.categoryRankSummaries["MONTHLY"]?.let { add("MONTHLY — ALL TEST RANKING" to it) }
+                if (showWeekly) data.categoryRankSummaries["WEEKLY"]?.let { add("WEEKLY — ALL TEST RANKING" to it) }
+                if (showPilot) data.categoryRankSummaries["PILOT"]?.let { add("PILOT — ALL TEST RANKING" to it) }
+                if (showCet) data.categoryRankSummaries["CET"]?.let { add("CET — ALL TEST RANKING" to it) }
+                if (showLct) data.categoryRankSummaries["UNIT"]?.let { add("UNIT — ALL TEST RANKING" to it) }
+                if (isEmpty() && !data.allTestRankSummary.isNullOrBlank() && showMonthly) {
+                    add("ALL TEST RANKING" to data.allTestRankSummary)
                 }
-                val goldStripe = Paint().apply {
-                    color = COLOR_ORANGE
-                    style = Paint.Style.FILL
-                }
-                val navyBorder = Paint().apply {
-                    color = COLOR_PRIMARY
-                    style = Paint.Style.STROKE
-                    strokeWidth = 0.8f
-                    isAntiAlias = true
-                }
-                canvas.drawRect(MARGIN_LEFT, barTop, MARGIN_RIGHT, barTop + barH, bgPaint)
-                canvas.drawRect(MARGIN_LEFT, barTop, MARGIN_LEFT + 4f, barTop + barH, goldStripe)
-                canvas.drawRect(MARGIN_LEFT, barTop, MARGIN_RIGHT, barTop + barH, navyBorder)
-                val labelPaint = TextPaint().apply {
-                    color = COLOR_PRIMARY
-                    textSize = 9.5f
-                    isFakeBoldText = true
-                    isAntiAlias = true
-                }
-                val valuePaint = TextPaint().apply {
-                    color = COLOR_TEXT_DARK
-                    textSize = 9.5f
-                    isFakeBoldText = true
-                    textAlign = Paint.Align.RIGHT
-                    isAntiAlias = true
-                }
-                canvas.drawText("ALL TEST RANKING", MARGIN_LEFT + 12f, barTop + 15.5f, labelPaint)
-                canvas.drawText(allTestRankStr, MARGIN_RIGHT - 10f, barTop + 15.5f, valuePaint)
             }
-            curY = barTop + barH + 10f
+            rankBars.forEach { (barTitle, barValue) ->
+                val barH = 22f
+                ctx.ensureSpace(barH + 5f)
+                val barTop = ctx.curY
+                val canvas = ctx.canvas
+                if (canvas != null) {
+                    val bgPaint = Paint().apply {
+                        color = COLOR_TINT_BG
+                        style = Paint.Style.FILL
+                    }
+                    val goldStripe = Paint().apply {
+                        color = COLOR_ORANGE
+                        style = Paint.Style.FILL
+                    }
+                    val navyBorder = Paint().apply {
+                        color = COLOR_PRIMARY
+                        style = Paint.Style.STROKE
+                        strokeWidth = 0.8f
+                        isAntiAlias = true
+                    }
+                    canvas.drawRect(MARGIN_LEFT, barTop, MARGIN_RIGHT, barTop + barH, bgPaint)
+                    canvas.drawRect(MARGIN_LEFT, barTop, MARGIN_LEFT + 4f, barTop + barH, goldStripe)
+                    canvas.drawRect(MARGIN_LEFT, barTop, MARGIN_RIGHT, barTop + barH, navyBorder)
+                    val labelPaint = TextPaint().apply {
+                        color = COLOR_PRIMARY
+                        textSize = 9.0f
+                        isFakeBoldText = true
+                        isAntiAlias = true
+                    }
+                    val valuePaint = TextPaint().apply {
+                        color = COLOR_TEXT_DARK
+                        textSize = 9.2f
+                        isFakeBoldText = true
+                        textAlign = Paint.Align.RIGHT
+                        isAntiAlias = true
+                    }
+                    canvas.drawText(barTitle, MARGIN_LEFT + 12f, barTop + 14.5f, labelPaint)
+                    canvas.drawText(barValue, MARGIN_RIGHT - 10f, barTop + 14.5f, valuePaint)
+                }
+                curY = barTop + barH + 5f
+                ctx.curY = curY
+            }
+            if (rankBars.isNotEmpty()) {
+                curY += 5f
+            }
         }
 
         ctx.curY = curY

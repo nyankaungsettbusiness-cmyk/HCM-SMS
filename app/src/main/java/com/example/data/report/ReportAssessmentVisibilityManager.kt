@@ -27,6 +27,7 @@ object ReportAssessmentVisibilityManager {
     const val KEY_MONTHLY_COMPARE_MONTHS = "report_monthly_compare_months"
     const val KEY_HCM_LATEST_ONLY = "report_hcm_latest_only"
     const val KEY_SGI_CUMULATIVE = "report_sgi_cumulative"
+    const val KEY_ALL_TEST_RANKING = "report_show_all_test_ranking"
 
     val ACADEMIC_MONTH_ORDER = listOf(
         "June", "July", "August", "September", "October", "November",
@@ -145,12 +146,21 @@ object ReportAssessmentVisibilityManager {
         getPrefs(context).edit().putBoolean(KEY_SGI_CUMULATIVE, enabled).apply()
     }
 
+    fun getShowAllTestRanking(context: Context): Boolean {
+        return getPrefs(context).getBoolean(KEY_ALL_TEST_RANKING, true)
+    }
+
+    fun setShowAllTestRanking(context: Context, enabled: Boolean) {
+        getPrefs(context).edit().putBoolean(KEY_ALL_TEST_RANKING, enabled).apply()
+    }
+
     fun loadReportOptions(context: Context): ReportGenerationOptions {
         return ReportGenerationOptions(
             attendanceMode = getAttendanceMode(context),
             selectedMonthlyMonths = getSelectedMonthlyMonths(context),
             alwaysUseLatestHcm = getAlwaysUseLatestHcm(context),
-            useCumulativeSgi = getUseCumulativeSgi(context)
+            useCumulativeSgi = getUseCumulativeSgi(context),
+            showAllTestRanking = getShowAllTestRanking(context)
         )
     }
 }

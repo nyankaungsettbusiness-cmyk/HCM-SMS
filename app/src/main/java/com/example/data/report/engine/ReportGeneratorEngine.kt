@@ -179,7 +179,7 @@ object ReportGeneratorEngine {
             )
         } else null
 
-        val allTestRankSummary = DynamicExaminationEngine.calculateAllTestRankSummary(
+        val categoryRankSummaries = DynamicExaminationEngine.calculateAllCategoryRankSummaries(
             studentId = student.id,
             gradeName = student.gradeName,
             allAssessments = allAssessments,
@@ -189,6 +189,7 @@ object ReportGeneratorEngine {
             studentClass = student.className,
             studentStream = student.stream
         )
+        val allTestRankSummary = categoryRankSummaries["MONTHLY"]
 
         // 8. Return Clean Generated Data Package
         return GeneratedReportCardData(
@@ -205,6 +206,8 @@ object ReportGeneratorEngine {
             kgSgiSummary = kgSgiSummary,
             primaryReportSummary = primaryReportSummary,
             allTestRankSummary = allTestRankSummary,
+            categoryRankSummaries = categoryRankSummaries,
+            showAllTestRanking = options.showAllTestRanking,
             attendanceMode = options.attendanceMode,
             useCumulativeSgi = options.useCumulativeSgi,
             generatedAt = 0L

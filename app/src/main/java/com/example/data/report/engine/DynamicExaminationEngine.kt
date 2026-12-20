@@ -44,7 +44,7 @@ object DynamicExaminationEngine {
         }
     }
 
-    private fun canonicalCoreSubjectForGrade(
+    fun canonicalCoreSubjectForGrade(
         gradeName: String,
         studentStream: String,
         rawSubject: String
@@ -96,19 +96,25 @@ object DynamicExaminationEngine {
         }
     }
 
-    private fun isMonthlyAssessmentOnly(asm: AssessmentEntity): Boolean {
+    fun classifyAssessmentCategory(asm: AssessmentEntity): String {
         val cat = asm.assessmentType.trim().uppercase()
         val name = asm.assessmentName.trim().uppercase()
-        return (cat.contains("MONTHLY") || name.contains("MONTHLY")) &&
-            !cat.contains("CET") && !name.contains("CET") &&
-            !cat.contains("PILOT") && !name.contains("PILOT") &&
-            !cat.contains("WEEKLY") && !name.contains("WEEKLY") &&
-            !cat.contains("UNIT") && !name.contains("UNIT") &&
-            !cat.contains("LESSON") && !name.contains("LESSON") &&
-            !cat.contains("CUSTOM") && !name.contains("CUSTOM")
+        return when {
+            cat.contains("CET") || name.contains("CET") -> "CET"
+            cat.contains("PILOT") || name.contains("PILOT") -> "PILOT"
+            cat.contains("WEEKLY") || name.contains("WEEKLY") -> "WEEKLY"
+            cat.contains("UNIT") || name.contains("UNIT") || cat.contains("LESSON") || name.contains("LCT") -> "UNIT"
+            cat.contains("CUSTOM") || name.contains("CUSTOM") || name.contains("INTERNATIONAL") -> "CUSTOM"
+            cat.contains("MONTHLY") || name.contains("MONTHLY") -> "MONTHLY"
+            else -> "OTHER"
+        }
     }
 
-    private fun normalizeCohortMarksForRanking(
+    private fun isMonthlyAssessmentOnly(asm: AssessmentEntity): Boolean {
+        return classifyAssessmentCategory(asm) == "MONTHLY"
+    }
+
+    fun normalizeCohortMarksForRanking(
         studentMarks: List<StudentMarkEntity>,
         allStudents: List<StudentEntity>,
         assessmentIds: Set<Long>,
@@ -287,6 +293,60 @@ object DynamicExaminationEngine {
         studentClass: String = "",
         studentStream: String = ""
     ): String? {
+        return calculateCategoryRankSummary(
+            studentId = studentId,
+            gradeName = gradeName,
+            categoryKey = "MONTHLY",
+            allAssessments = allAssessments,
+            studentMarks = studentMarks,
+            academicYear = academicYear,
+            allStudents = allStudents,
+            studentClass = studentClass,
+            studentStream = studentStream
+        )
+    }
+
+    fun calculateAllCategoryRankSummaries(
+        studentId: Long,
+        gradeName: String,
+        allAssessments: List<AssessmentEntity>,
+        studentMarks: List<StudentMarkEntity>,
+        academicYear: String = "",
+        allStudents: List<StudentEntity> = emptyList(),
+        studentClass: String = "",
+        studentStream: String = ""
+    ): Map<String, String> {
+        val result = LinkedHashMap<String, String>()
+        listOf("MONTHLY", "WEEKLY", "PILOT", "CET", "UNIT").forEach { catKey ->
+            val summary = calculateCategoryRankSummary(
+                studentId = studentId,
+                gradeName = gradeName,
+                categoryKey = catKey,
+                allAssessments = allAssessments,
+                studentMarks = studentMarks,
+                academicYear = academicYear,
+                allStudents = allStudents,
+                studentClass = studentClass,
+                studentStream = studentStream
+            )
+            if (!summary.isNullOrBlank()) {
+                result[catKey] = summary
+            }
+        }
+        return result
+    }
+
+    fun calculateCategoryRankSummary(
+        studentId: Long,
+        gradeName: String,
+        categoryKey: String,
+        allAssessments: List<AssessmentEntity>,
+        studentMarks: List<StudentMarkEntity>,
+        academicYear: String = "",
+        allStudents: List<StudentEntity> = emptyList(),
+        studentClass: String = "",
+        studentStream: String = ""
+    ): String? {
         val cohortIds = getCohortActiveStudentIds(
             allStudents = allStudents,
             gradeName = gradeName,
@@ -299,9 +359,9 @@ object DynamicExaminationEngine {
         val marksForStudent = studentMarks.filter { it.studentId == studentId && it.obtainedMarks != null && !it.isDeleted }
         val markedAssessmentIds = marksForStudent.map { it.assessmentId }.toSet()
 
-        val completedMonthlyAssessments = allAssessments.filter { asm ->
+        val completedCategoryAssessments = allAssessments.filter { asm ->
             if (asm.isDeleted || !markedAssessmentIds.contains(asm.id)) return@filter false
-            if (!isMonthlyAssessmentOnly(asm)) return@filter false
+            if (classifyAssessmentCategory(asm) != categoryKey) return@filter false
             val asmGradeKey = com.example.ui.viewmodel.ExamRankingViewModel.normalizeGradeKey(asm.grade)
             val matchesGrade = when {
                 asm.grade.isBlank() || asm.grade.equals("ALL GRADES", ignoreCase = true) || asm.grade.equals("ALL", ignoreCase = true) -> true
@@ -319,9 +379,9 @@ object DynamicExaminationEngine {
             matchesGrade && matchesYear
         }
 
-        if (completedMonthlyAssessments.isEmpty()) return null
+        if (completedCategoryAssessments.isEmpty()) return null
 
-        val asmIds = completedMonthlyAssessments.map { it.id }.toSet()
+        val asmIds = completedCategoryAssessments.map { it.id }.toSet()
         val effectiveStudents = if (allStudents.any { it.id == studentId }) {
             allStudents
         } else {
@@ -345,7 +405,7 @@ object DynamicExaminationEngine {
             allStudents = effectiveStudents,
             assessmentIds = asmIds,
             gradeName = gradeName,
-            coreOnly = true
+            coreOnly = (categoryKey in setOf("MONTHLY", "PILOT", "CET"))
         )
         val studentCleanMarks = cleanedByStudent[studentId].orEmpty()
         if (studentCleanMarks.isEmpty()) return null
@@ -357,7 +417,7 @@ object DynamicExaminationEngine {
             studentMarks = studentMarks,
             gradeName = gradeName,
             allStudents = effectiveStudents,
-            coreOnly = true
+            coreOnly = (categoryKey in setOf("MONTHLY", "PILOT", "CET"))
         )
         if (rankVal == null) return null
 

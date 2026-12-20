@@ -904,42 +904,53 @@ fun KindergartenReportCardSkeleton(
                 }
             }
 
-            val allTestRankStr = data.allTestRankSummary
-            if (!allTestRankStr.isNullOrBlank() && data.dynamicExamTables.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(IntrinsicSize.Min)
-                        .border(1.dp, PrimaryPrintHeaderColor, RoundedCornerShape(4.dp))
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(SoftTintSurfaceColor)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(4.dp)
-                            .fillMaxHeight()
-                            .background(AccentGoldColor)
-                    )
+            if (data.showAllTestRanking && data.dynamicExamTables.isNotEmpty()) {
+                val rankBars = buildList {
+                    if (showMonthly) data.categoryRankSummaries["MONTHLY"]?.let { add("Monthly — All Test Ranking" to it) }
+                    if (showWeekly) data.categoryRankSummaries["WEEKLY"]?.let { add("Weekly — All Test Ranking" to it) }
+                    if (showPilot) data.categoryRankSummaries["PILOT"]?.let { add("Pilot — All Test Ranking" to it) }
+                    if (showCet) data.categoryRankSummaries["CET"]?.let { add("CET — All Test Ranking" to it) }
+                    if (showLct) data.categoryRankSummaries["UNIT"]?.let { add("Unit — All Test Ranking" to it) }
+                    if (isEmpty() && !data.allTestRankSummary.isNullOrBlank() && showMonthly) {
+                        add("All Test Ranking" to data.allTestRankSummary)
+                    }
+                }
+                rankBars.forEach { (barTitle, barValue) ->
+                    Spacer(modifier = Modifier.height(5.dp))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .height(IntrinsicSize.Min)
+                            .border(1.dp, PrimaryPrintHeaderColor, RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(SoftTintSurfaceColor)
                     ) {
-                        Text(
-                            text = "All Test Ranking",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = PrimaryPrintHeaderColor
+                        Box(
+                            modifier = Modifier
+                                .width(4.dp)
+                                .fillMaxHeight()
+                                .background(AccentGoldColor)
                         )
-                        Text(
-                            text = allTestRankStr,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = InkDarkColor
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = barTitle,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PrimaryPrintHeaderColor
+                            )
+                            Text(
+                                text = barValue,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = InkDarkColor
+                            )
+                        }
                     }
                 }
             }
